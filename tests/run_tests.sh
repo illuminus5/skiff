@@ -91,6 +91,10 @@
 #                   built with cc (web/emu/native_check.c); the cost of 1 s of a heavy song against real time.
 #                   Always, built with cc (web/emu/song_check.c, Skiff phase 5): every track's list played with SONG on
 #                   through the device's own loop, an edit while playing, the autosave; a fresh device on that flash.
+#                   The Screen tab's copy (build/cast, web/emu/hires_test.mjs): its screen in high resolution
+#                   (web/emu/hires.c) leaves the 240 x 240 frame as it is, byte for byte; averaged back down the picture
+#                   is the frame, at several multiples, on several screens and in every THEME, and holds more than it;
+#                   a new multiple is drawn from what the copy kept, the same as from power-on; up to 16.
 # PHYS (tests/phys_test.c): stability over the whole parameter and pitch range, the worst-case cost against
 #                   the heaviest factory preset, demos in build/phys_demo/; tests/phys_ref.cpp compares the
 #                   fixed-point models with DaisySP's float originals when DaisySP is there (DAISYSP=path).
@@ -540,6 +544,8 @@ else
     run "browser emulator: the same song from the native build" "$OUT/emu_native" "$OUT/emu_native.f32"
     run "browser emulator: boot, keys, MIDI, screen, LEDs, PLAY, a save kept across instances, = native, cost" \
         node web/emu/emu_test.mjs build/emu/felucca.wasm "$OUT/emu_native.f32"
+    run "the Screen tab's copy, its screen in high resolution (web/emu/hires.c): the frame untouched, the picture as the frame at every multiple and THEME, a new multiple from what is kept" \
+        node web/emu/hires_test.mjs build/cast/felucca_cast.wasm
     run "(2.0) the converter to WebAssembly (web/conv/build.sh -> build/conv)" sh web/conv/build.sh
     run "(2.0) the converter in the page (web/conv/conv.js): conv.wasm = the native build, the write-back set" \
         node web/conv/conv_test.mjs build/conv/conv.wasm "$OUT/conv"

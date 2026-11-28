@@ -1215,6 +1215,18 @@ The copy is the editor's Screen tab (`web/editor.html`): `felucca_cast.wasm` (`f
 `web/emu/cast_follow.c` (the web build with `editor.c` and `cast.c`), fed the records and the page's frames as they come
 (`web/emu/cast_test.mjs` feeds it a recording the same way).
 
+**The screen in high resolution.** The unit's panel has 240 x 240 pixels, and the copy's frame (`web_screen`) is those
+pixels: the cast's frame check is made on it. On a computer the canvas is several times that size, so the copy
+(built with `-DFELUCCA_HIRES=1`, `web/emu/hires.c`) also draws a second picture at a whole multiple of the panel's
+size, from what the drawing code asked for rather than from its pixels: rectangles as they are, lines and curves at
+their width, text and icons from the fonts' outlines (`tools/gen_outlines.py`, `build/gen/ui_outlines.h`) at the
+positions the firmware's layout gives them; the pixel faces of THEME CRYPT and NEON stay pixels. The page asks for
+the multiple its canvas needs on the display it is on (`web_hi_scale(s)`, 1 to 16: the window's size, full screen, the
+display's pixel ratio and the browser's zoom all count), takes the picture from `web_hi_screen()` (240 s x 240 s,
+RGBA) and what changed in it from `web_hi_dirty()`. The copy keeps what is on the screen as drawing commands, so a
+new multiple draws the whole screen again without the unit sending anything. A copy without these exports is shown
+as before, its 240 x 240 frame enlarged (`web/emu/hires_test.mjs` checks the picture against the frame).
+
 **Restart (op 2).** Once the reply has gone, the device resets itself (the boot guard told it is no failed boot) and
 keeps its splash for up to 10 s until an editor sends `WATCH` and `CAST 1`; the cast then begins before the first
 frame. The music is the stored one: op 2 answers rc 1 (and stores it) while it isn't. This restart loads the music

@@ -99,6 +99,29 @@ static struct { const aafont_t *const *f; const uint8_t (*cap)[2]; } uf = {UF_FA
 #define GFX_HOOK_ITEM(x0, y0, x1, y1) ((void)0)
 #define GFX_HOOK_ICON(x, y, size, id) ((void)0)        /* (an icon drawn: GFX_HOOK_ITEM with its ink, icons.c icon_ink) */
 #endif
+/* (Skiff) the browser build's high-resolution screen hooks in here too (web/emu/hires.h, hires.c): it keeps what each
+ * call draws and draws it again at a whole multiple of the panel's pixels, text and icons from their outlines. Nothing
+ * in the firmware: every hook is empty, and none takes a value the firmware would not have computed anyway */
+#ifndef HI_HOOKS
+#define HI_BEGIN(w, h, bg) ((void)0)               /* cv_begin: a canvas starts */
+#define HI_BLIT(x, y, r0) ((void)0)                /* its rows r0 .. go to the screen, the canvas's top-left at (x, y) */
+#define HI_RECT(x, y, w, h, c) ((void)0)           /* canvas pixels filled (cv_oy applied, clipped or to be clipped) */
+#define HI_LINE(x0, y0, x1, y1, c) ((void)0)       /* cv_line: one line, not its pixels (until HI_LINE_END) */
+#define HI_LINE_END() ((void)0)
+#define HI_STROKE(x0, y0, x1, y1, c, thick) ((void)0)   /* cv_line_t: one stroke, thick px wide, not its lines */
+#define HI_STROKE_END() ((void)0)
+#define HI_GLYPH(f, ch, x, pen, pos, y, rv) ((void)0)   /* text_run: ch of f at x + pen / 16 (its phase's place: pos), the
+                                                    * line's top y; its bitmap's pixels are not drawn twice (.. _END) */
+#define HI_GLYPH_END() ((void)0)
+#define HI_ICON(x, y, size, id, fg) ((void)0)      /* icons.c cv_icon_on: the same for an icon's cell */
+#define HI_ICON_END() ((void)0)
+#define HI_BITMAP(x, y, w, h) ((void)0)            /* a bitmap with no outline is about to change canvas pixels in this
+                                                    * box (cv_oy applied): the ones it changed are kept (.. _END) */
+#define HI_BITMAP_END() ((void)0)
+#define HI_ARC(x, y, r, lo, hi, tr, vc) ((void)0)  /* ui_graph.c knob_arc: a knob's ring, as its arguments say it */
+#define HI_ARC_END() ((void)0)
+#endif
+
 #define AL_H 1u                                    /* centred across */
 #define AL_V 2u                                    /* centred up and down (a row's items: on the same centre line) */
 #define AL_HV 3u
@@ -236,6 +259,7 @@ static void cv_begin(uint32_t w, uint32_t h, uint16_t bg)
     cv_cy0 = 0;
     cv_cy1 = (int16_t)h;
     cv_bg = bg;
+    HI_BEGIN(w, h, bg);
     n = w * h;
     for (i = 0; i < n; i++)
         cv_px[i] = s;
@@ -256,6 +280,7 @@ static void cv_blit(uint32_t x, uint32_t y)
 {
     cv_vhs_rows(y, 0);
     GFX_HOOK_BLIT(x, y, 0u);
+    HI_BLIT(x, y, 0u);
     lcd_blit(x, y, cv_w, cv_h, cv_px);
 }
 
@@ -264,6 +289,7 @@ static void cv_blit_from(uint32_t x, uint32_t y, uint32_t r0)
 {
     cv_vhs_rows(y, r0);
     GFX_HOOK_BLIT(x, y, r0);
+    HI_BLIT(x, y, r0);
     if (r0 < cv_h)
         lcd_blit(x, y + r0, cv_w, cv_h - r0, cv_px + r0 * cv_w);
 }
@@ -271,8 +297,10 @@ static void cv_blit_from(uint32_t x, uint32_t y, uint32_t r0)
 static inline void cv_pset(int32_t x, int32_t y, uint16_t c)
 {
     y += cv_oy;
-    if ((uint32_t)x < cv_w && (uint32_t)y < cv_h)
+    if ((uint32_t)x < cv_w && (uint32_t)y < cv_h) {
         cv_px[(uint32_t)y * cv_w + (uint32_t)x] = swap16(c);
+        HI_RECT(x, y, 1, 1, c);
+    }
 }
 
 static void cv_rect(int32_t x, int32_t y, int32_t w, int32_t h, uint16_t c)
@@ -288,6 +316,7 @@ static void cv_rect(int32_t x, int32_t y, int32_t w, int32_t h, uint16_t c)
         x1 = (int32_t)cv_w;
     if (y1 > (int32_t)cv_h)
         y1 = (int32_t)cv_h;
+    HI_RECT(x, y, x1 - x, y1 - y, c);
     for (; y < y1; y++)
         for (i = x; i < x1; i++)
             cv_px[(uint32_t)y * cv_w + (uint32_t)i] = sc;
@@ -309,6 +338,7 @@ static void cv_line(int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint16_t c)
     int32_t dx = x1 > x0 ? x1 - x0 : x0 - x1, sx = x0 < x1 ? 1 : -1;
     int32_t dy = y1 > y0 ? y0 - y1 : y1 - y0, sy = y0 < y1 ? 1 : -1;
     int32_t err = dx + dy, guard = 2000;
+    HI_LINE(x0, y0, x1, y1, c);
     while (guard--) {                       /* bounded: a line is never longer than 480 px */
         int32_t e2 = 2 * err;               /* both tests use the same error value */
         if (!cv_glow || ((uint32_t)x0 < cv_w && (uint32_t)(y0 + cv_oy) < cv_h &&
@@ -325,6 +355,7 @@ static void cv_line(int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint16_t c)
             y0 += sy;
         }
     }
+    HI_LINE_END();
 }
 
 /* a line `thick` px tall (the scope's trace: 2). (Skiff N4) THEME NEON: a curve (2 px and more) glows, a ring 1 px out
@@ -332,6 +363,7 @@ static void cv_line(int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint16_t c)
 static void cv_line_t(int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint16_t c, int32_t thick)
 {
     int32_t t, d;
+    HI_STROKE(x0, y0, x1, y1, c, thick);
     if (ux.neon && thick >= 2) {
         uint16_t g = ux_mix(c, cv_bg, 62);
         cv_glow = 1;
@@ -342,6 +374,7 @@ static void cv_line_t(int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint16_t c
     }
     for (t = 0; t < thick; t++)
         cv_line(x0, y0 + t, x1, y1 + t, c);
+    HI_STROKE_END();
 }
 
 /* a filled tile: the older looks' rounded rectangle, square in BLOCKS (U2: the only look). r and under are kept
@@ -457,6 +490,7 @@ static void cv_alpha(int32_t x, int32_t y, uint32_t w, uint32_t h, const uint8_t
 {
     uint32_t k = 0, gx, gy;
     y += cv_oy;
+    HI_BITMAP(x, y, (int32_t)w, (int32_t)h);
     for (gy = 0; gy < h; gy++) {
         int32_t py = y + (int32_t)gy;
         uint16_t *row;
@@ -472,6 +506,7 @@ static void cv_alpha(int32_t x, int32_t y, uint32_t w, uint32_t h, const uint8_t
                 row[px] = rv[v];
         }
     }
+    HI_BITMAP_END();
     GFX_HOOK_PIXELS(w * h);
 }
 
@@ -483,6 +518,7 @@ static void cv_alpha_px(int32_t x, int32_t y, uint32_t w, uint32_t h, const uint
     const uint32_t s = sc & 3u, b = sc >> 7, sw = (w - b) / s;
     uint32_t gx, gy;
     y += cv_oy;
+    HI_BITMAP(x, y, (int32_t)w + (cv_fx.on ? FX_ROWS : 0), (int32_t)h);   /* (NEON's slant: wider) */
     for (gy = 0; gy < h; gy++) {
         int32_t py = y + (int32_t)gy, sh = 0;
         uint32_t k = gy / s * sw;
@@ -501,6 +537,7 @@ static void cv_alpha_px(int32_t x, int32_t y, uint32_t w, uint32_t h, const uint
                 row[px] = c ? c : rv[v];
         }
     }
+    HI_BITMAP_END();
     GFX_HOOK_PIXELS(w * h);
 }
 
@@ -536,6 +573,7 @@ static void cv_alpha_hc(int32_t x, int32_t y, uint32_t w, uint32_t h, const uint
     const uint16_t *lut = hc_lut(hc);
     uint32_t gy, v = 0, run = 0, acc = 0, nb = 0;
     y += cv_oy;
+    HI_BITMAP(x, y, (int32_t)w, (int32_t)h);
     for (gy = 0; gy < h; gy++) {
         int32_t py = y + (int32_t)gy;
         uint16_t *row = py < cv_cy0 || py >= cv_cy1 ? 0 : cv_px + (uint32_t)py * cv_w;
@@ -580,6 +618,7 @@ static void cv_alpha_hc(int32_t x, int32_t y, uint32_t w, uint32_t h, const uint
             run -= n;
         }
     }
+    HI_BITMAP_END();
     GFX_HOOK_PIXELS(w * h);
 }
 
@@ -665,6 +704,7 @@ static int32_t text_run(int32_t x, int32_t y, const aafont_t *f, const char *s, 
         err = pos - pen;
         if (g->bw) {
             int32_t gx = x + (pos >> 4) + g->bx, gy = y + g->by;
+            HI_GLYPH(f, c, x, pen, pos, y, rv);
             if (!rv)
                 ;                                    /* (text_ink: measured only) */
             else if (f->hc)
@@ -673,6 +713,7 @@ static int32_t text_run(int32_t x, int32_t y, const aafont_t *f, const char *s, 
                 cv_alpha_px(gx, gy, g->bw, g->bh, f->data + g->off, rv, f->sc);
             else
                 cv_alpha(gx, gy, g->bw, g->bh, f->data + g->off, rv);
+            HI_GLYPH_END();
             if (gx < x0) x0 = gx;
             if (gx + g->bw > x1) x1 = gx + g->bw;
             if (GFX_HOOKS && gy < y0) y0 = gy;       /* (the rows: for the host's lint only) */

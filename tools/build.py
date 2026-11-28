@@ -130,6 +130,7 @@ def generate():
             [tools / "gen_ui_palettes.py", GEN / "ui_palettes.h"],
             [tools / "gen_pixel_font.py", GEN / "ui_pixfont.h"],
             [tools / "gen_sprites.py", GEN / "ui_sprites.h"],
+            [tools / "gen_outlines.py", GEN / "ui_outlines.h"],   # (the browser's high-res screen: web/emu/hires.c)
             [tools / "gen_tables.py", GEN / "felucca_tables.h"],
             [tools / "gen_fm6_patches.py", GEN / "felucca_fm6.h"],
             [tools / "gen_samples.py", GEN / "felucca_samples.h"]]
