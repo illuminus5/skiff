@@ -3739,6 +3739,7 @@ const TEXT = {
     scrOut: "FM-1 とずれました（チェック {n} / {m}）。スタートでやり直してください。",
     scrOverflow: "FM-1 の送るデータが USB に収まらず、画面が止まりました。スタートでやり直してください。",
     scrBehind: "表示が遅れすぎました。スタートでやり直してください。", scrLost: "FM-1 との接続が切れました。",
+    scrQuiet: "FM-1 から画面のデータが届かなくなりました（このページがしばらく FM-1 と通信できませんでした）。スタートでやり直してください。",
     scrStopped: "止めました。スタートでもう一度映せます。", scrNoStart: "画面の送信が始まりませんでした。もう一度スタートしてください。",
     scrNoStore: "FM-1 が曲を保存できませんでした。鍵盤から手を離して、もう一度スタートしてください。",
     scrNoBack: "再起動のあと FM-1 が戻りませんでした。もう一度スタートしてください。",
@@ -3902,6 +3903,7 @@ const TEXT = {
     scrOut: "This copy is out of step with your FM-1 ({n} of {m} checks). Press Start to begin again.",
     scrOverflow: "Your FM-1 had more to send than USB could carry, so the screen stopped. Press Start to begin again.",
     scrBehind: "The copy fell too far behind. Press Start to begin again.", scrLost: "Your FM-1 was disconnected.",
+    scrQuiet: "Your FM-1 stopped sending its screen: this page could not keep in touch with it for a while. Press Start to begin again.",
     scrStopped: "Stopped. Press Start to show your FM-1's screen again.", scrNoStart: "The screen didn't start. Press Start again.",
     scrNoStore: "Your FM-1 didn't store its music. Let go of the keys and press Start again.",
     scrNoBack: "Your FM-1 didn't come back after its restart. Press Start again.",
@@ -6616,7 +6618,8 @@ function renderLive() {
 let rewatch = false;
 async function keepAlive() {
   const d = dev;
-  if (!d || !d.watch || !d.dump || document.hidden) return;
+  if (!d || !d.watch || !d.dump || (document.hidden && !scrLive())) return;   /* ((Skiff Studio) a cast needs its WATCH
+                                                                                * kept, hidden or not: scrBackground) */
   const gap = Date.now() - d.link.lastSent;
   if (rewatch || gap > 2500) {
     if (keepAlive.run) return;
@@ -7557,7 +7560,9 @@ $("fm6export").addEventListener("click", () => downloadBytes(`${fileSlug(FM6.nam
    the copy, and so does every request this page sends (scrSent): the copy runs it at the unit's R (the unit's
    editor.c, compiled in), so what the other tabs change, the copy changes too. */
 const scr = { state: "idle", wasm: null, wasmName: "", copy: null, queue: [], seq: -1, lost: 0, log: false, pump: 0, timer: 0,
-  draws: -1, sayAt: 0, wake: null };              /* state: idle; prep (backup, restart); back (restarting); start; on */
+  draws: -1, sayAt: 0, wake: null, recAt: 0, pumpAt: 0, quiet: 0 };   /* state: idle; prep (backup, restart); back
+                                                    (restarting); start; on. recAt: the last record's time; pumpAt:
+                                                    the last pump's; quiet: since when no record has come (scrPump) */
 const scrCtx = $("scr-screen").getContext("2d"), scrImg = scrCtx.createImageData(240, 240);
 function scrSay(text, bad = false) { $("scr-status").textContent = text; $("scr-status").classList.toggle("bad", bad); }
 function scrButtons() { $("scr-start").disabled = scr.state !== "idle"; $("scr-stop").disabled = scr.state === "idle"; }
@@ -7629,7 +7634,7 @@ function scrLoaded(d) {
   (async () => {
     try {
       await sessionRequest(d, req.watch(3), { front: true, timeout: 500, retries: 3 });
-      Object.assign(scr, { queue: [], seq: -1, lost: 0, draws: -1, log: false });
+      Object.assign(scr, { queue: [], seq: -1, lost: 0, draws: -1, log: false, recAt: Date.now(), pumpAt: 0, quiet: 0 });
       const a = await sessionRequest(d, [CMD.CAST, [1]], { front: true, timeout: 1000, retries: 2 });
       if (a[1] !== 1) throw new Error(t("scrNoStart"));
       scr.state = "on";
@@ -7666,18 +7671,44 @@ function scrRecord(a) {
     w[k] = (a[p] | a[p + 1] << 7 | a[p + 2] << 14 | a[p + 3] << 21 | a[p + 4] << 28) >>> 0;
   }
   scr.queue.push(w);
+  scr.recAt = Date.now();
+  if (document.hidden) scrBackground();
+}
+/* This page in the background (another tab in front, its window covered or minimised): the browser slows a page's
+   timers there, to one a second and after five minutes to one a minute, and the editor's own keep-alive rests while
+   hidden. But the unit ends WATCH, and the cast with it, 3 s after the last request, with no word of it, and the copy
+   cannot join in again later: the screen stood still for good. So while a cast runs the keep-alive goes on (keepAlive),
+   and the records, which still arrive one event each, do the timers' work: a PING when nothing went out for 0.7 s,
+   the pump every 50 ms. */
+const scrLive = () => scr.state === "start" || scr.state === "on";
+function scrBackground() {
+  const d = dev, now = Date.now();
+  if (now - scr.pumpAt >= 50) scrPump();
+  if (d && d.watch && d.link.idle && now - d.link.lastSent > 700)
+    d.link.request(req.ping(), { key: "ping", quiet: true, retries: 0 }).catch(() => {});
 }
 function scrPump() {
   const c = scr.copy;
   if (!c || scr.state !== "on") return;
+  scr.pumpAt = Date.now();
   while (scr.queue.length) {
     const n = Math.min(64, scr.queue.length), buf = new Uint32Array(c.memory.buffer, c.cf_buf(), 256);
     for (let i = 0; i < n; i++) buf.set(scr.queue[i], 4 * i);
-    if (c.cf_push(n) !== n) { scrStop(t("scrBehind")); return; }
+    if (c.cf_push(n) !== n) {                      /* (no room: what it holds replayed first, a long wait's worth) */
+      c.cf_run();
+      if (c.cf_push(n) !== n) { scrStop(t("scrBehind")); return; }
+    }
     scr.queue.splice(0, n);
   }
   c.cf_run();
   const now = Date.now();
+  /* a frame's records come every 15 ms; none for 5 s, and still none a second on: the unit's cast has ended (its WATCH
+     ran out while this page could not ask: the computer asleep, a tab the browser froze). The copy missed what the
+     unit did since, so it says so and stops: Start begins again */
+  if (c.cf_stat(0) && now - scr.recAt > 5000) {
+    if (!scr.quiet) scr.quiet = now;
+    else if (now - scr.quiet > 1000) { scrStop(t("scrQuiet")); return; }
+  } else scr.quiet = 0;
   if (now - scr.sayAt < 500) return;
   scr.sayAt = now;
   const s = (k) => c.cf_stat(k), fr = s(1);
