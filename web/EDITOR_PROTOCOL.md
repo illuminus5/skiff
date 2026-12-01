@@ -1066,7 +1066,7 @@ is told: no list of settings is fixed in the editor. INFO advertises `4E 01 coun
   A tab may hold items with no value that are not offered (this firmware: SYSTEM also holds CALIBRATION and ABOUT).
   For a kind it does not know, an editor cannot find the tab (it does not know that kind's bytes).
 
-This firmware (count 19; tabs 0 DISPLAY, 1 CONTROL, 2 AUDIO, 3 SYSTEM; 1.0.5 had the first 12, 1.1 the first 15, 1.2
+This firmware (count 20 with USB SERIAL; tabs 0 DISPLAY, 1 CONTROL, 2 AUDIO, 3 SYSTEM; 1.0.5 had the first 12, 1.1 the first 15, 1.2
 before SCALE LEDS the first 16, before SCREEN OFF the first 17; Skiff before #27 the first 16, 2.0 to 2.2 the first 18; the SMK-37 build has
 KEY VELOCITY, id 18, before PLAYHEAD and no LEDS). (Skiff U2) STYLE, id 1, and FX LATCH, id 7, are retired:
 BLOCKS is the only look, and a locked FX layer (SHIFT + FX) latches. Their ids stay unused (a MENU_SET to one answers
@@ -1093,15 +1093,16 @@ rc 1), and the indexes after them are lower than before:
 | 16 | 19 | PLAYHEAD | 0 | 0 THEME, 1 LINE (Skiff #27) | THEME | 0 DISPLAY |
 | 17 | 20 | RETURN | 0 | 0 SNAP, 1 "1 BEAT", 2 "1 BAR" (Skiff 2.0) | 1 BAR | 1 CONTROL |
 | 18 | 21 | KEEP SENDS | 0 | 0 OFF, 1 ON (Skiff 2.5): ON, a sound load keeps the track's CHORUS DELAY REVERB sends | OFF | 1 CONTROL |
+| 19 | 22 | CLICK TO | 0 | 0 DAC, 1 DAC+USB | DAC | 2 AUDIO |
 
 PLAYHEAD (id 19, Skiff #27): THEME draws the THEME's figure at the playhead on HOME's selected lane (CRYPT's torch,
 NEON's car, QUARK's collision), LINE the playhead's line only; SKIFF, HI-CON and PAPER draw no figure either way.
 
-The device's AUDIO tab shows SPEAKER EQ, USB LEVEL, CLICK, CLICK LEVEL, COUNT-IN (index 7, 8, 10, 11, 12).
+The editor's AUDIO tab shows SPEAKER EQ, USB LEVEL, CLICK, CLICK LEVEL, COUNT-IN and CLICK TO.
 CLICK: the metronome while the transport runs: OFF, REC (while a track is armed), ON (always); CLICK LEVEL its
-level; COUNT-IN: PLAY from stop with a track armed counts in that many bars first (internal clock only). The click
-goes to the headphones / speaker, never into USB audio or a recording (README: Metronome and count-in). Applied at
-once, as on the device.
+level; COUNT-IN: PLAY from stop with a track armed counts in that many bars first (internal clock only). CLICK TO
+defaults to DAC for the headphones and speaker. DAC+USB adds the metronome and count-in to the USB recording stream.
+Changes apply immediately.
 
 RESTORE LAST (id 15, 1.2; the SYSTEM tab shows USB SERIAL and RESTORE LAST, index 9 and 13): ON (the default)
 keeps the music as it is in an autosave while the device is stopped and idle, and brings it back at power-on; OFF

@@ -681,7 +681,7 @@ and BREAK 1.1's own break.
 
 Hold **HOME** and let it go for the menu. It is in five tabs: **DISPLAY** (THEME, PLAYHEAD, LARGE, ANIM, LEDS,
 SCREEN OFF, HINTS), **CONTROL** (HOLD, KNOB ACCEL, BPM LOCK, SCALE LEDS, STEP PREVIEW, RETURN, KEEP SENDS), **AUDIO** (SPEAKER EQ,
-USB LEVEL, CLICK, CLICK LEVEL, COUNT-IN, TUNE, SYNC OUT, SYNC PPQN, SYNC INVERT), **SYSTEM** (RESTORE LAST, CPU, CPU CLOCK, HARDWARE CALIBRATION, RESET
+USB LEVEL, CLICK, CLICK LEVEL, COUNT-IN, CLICK TO, TUNE, SYNC OUT, SYNC PPQN, SYNC INVERT), **SYSTEM** (RESTORE LAST, CPU, CPU CLOCK, HARDWARE CALIBRATION, RESET
 SETTINGS, ABOUT) and **MIDI** (CLOCK, CLOCK OUT, MIDI IN, AUTO CHANNEL, T1–T6 CHANNEL, NOTES OUT, CC OUT, THRU, REMOTE,
 MIDI LEARN, LEARN CLEAR); a tab of more than six rows scrolls.
 ALGORITHM or SELECT moves between the tabs and PRESETS through the rows of one; any of KNOB 1–4, or OCT+ / OCT−,
@@ -792,6 +792,9 @@ every setting back as a new unit has it. The web editor's Settings tab reads and
   bar's first beat higher. **CLICK LEVEL:** LOW, MID (default) or HIGH; MASTER sets it too
 - **COUNT-IN:** OFF (default), 1 BAR or 2 BARS: with a track armed, PLAY counts in first (clicking even with
   CLICK OFF), and a note played in the last half beat lands on step 1. Not with an external clock
+- **CLICK TO** selects the destination for both clicks. DAC (default) sends them to headphones and speaker.
+  DAC+USB adds them to the USB recording stream. With USB LEVEL set to MASTER the USB clicks follow the
+  MASTER knob. FIXED keeps USB click gain at full master level.
 - **SYNC OUT:** NO SYNC: STEREO (default), L SYNC: MONO/SYNC or R SYNC: SYNC/MONO: an analog sync out of the
   headphone / line out for gear that follows pulses on its audio input. L SYNC puts the pulses on the left and the music,
   summed to mono, on the right: a Teenage Engineering Pocket Operator in **SY4** (or SY5) follows it. R SYNC is the

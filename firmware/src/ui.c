@@ -196,6 +196,7 @@ static const uint8_t *const mch_io = &ui_mch(0);
 #define MIDI_BYTE (favorites.factory[15][17])
 #define PREF_KEEP_SENDS (32u << 16)              /* ((2.5) MENU > CONTROL > KEEP SENDS ON: [15][17] bit 5, free (not MIDI's: */
 static const uint8_t *const ks_io = &MIDI_BYTE;   /* a settings byte the MENU's flags reach); params.c param_kept) */
+#define PREF_CLICK_USB (64u << 16)              /* (Skiff) CLICK TO DAC+USB: [15][17] bit 6, clear in older settings */
 #define AUTO_BYTE (favorites.factory[ENGI_DIGITAL][1])
 static const uint8_t *const mset_io = &favorites.factory[0][0];
 static const uint8_t *const rmt_btn = panel.btn;     /* ((2.2) REMOTE: a label's button, midi_control.c) */
@@ -234,6 +235,7 @@ static void rp_apply(void)                             /* the settings into clic
     click_mode = (uint8_t)rp_get(RP_CLICK);
     click_lvl = (uint8_t)rp_get(RP_LEVEL);
     cin_bars = (uint8_t)rp_get(RP_COUNTIN);
+    click_usb = (MIDI_BYTE & (PREF_CLICK_USB >> 16)) != 0u;
     rec_feel = (ui_rec_prefs & REC_FEEL) != 0u;         /* (Skiff) */
 }
 static void rp_put(uint32_t f, uint32_t v)
