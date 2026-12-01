@@ -389,6 +389,8 @@ tails, on two 18; 2.5 on two cuts none. To pay for it:
 - The FM-1's dev console is short (`console.c` `FELUCCA_CON_FULL`, the SMK's: `status`'s core lines, `memr`, `crash`,
   `uboot` on the FM-1; `dbg`, `inp`, `params`, `flr`, `uac` and `usb` on the SMK): about 2.7 KB. Releases have none.
 
+The **CLICK TO** setting in MENU › AUDIO defaults to DAC, which sends the metronome and count-in to the headphones and speaker. DAC+USB adds the same click to the USB master stream. USB LEVEL MASTER makes the click follow MASTER on both outputs. USB LEVEL FIXED leaves the USB click at full master gain while the headphones and speaker still follow MASTER. CLICK LEVEL sets the click level on either output.
+
 **Timing, levels and the clock** (2.5's fixes):
 - **#107, tracks of different DIVs drifting apart:** each DIV's step was truncated on its own (at 120 BPM a 1/16
   5,512 samples, a 1/8 11,025: a 1/16 track gained 2 samples a beat). The quarter is now a whole multiple of 24

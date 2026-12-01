@@ -4,8 +4,8 @@
  * (audio.c audio_block: the mix, USB audio's tap, the click, the DAC):
  *   the click on the song tempo's quarter notes, sample for sample (beat k in the block a 1/16 track enters step 4k,
  *   no drift), whatever a track's DIV or SWING; the bar's first beat higher (1760 / 1320 Hz) and 6 dB louder; its
- *   length; LOW / MID / HIGH; MASTER scales it; CLICK OFF / REC / ON; never in USB audio (bit for bit the same with it
- *   on), only the DAC; the external clock: a click on every 24 pulses, with the steps;
+ *   length; LOW / MID / HIGH; MASTER scales it; CLICK OFF / REC / ON; DAC by default, with bit-identical USB music.
+ *   DAC+USB sends the click at the USB LEVEL's gain. External clock clicks every 24 pulses, with the steps;
  *   the count-in: 1 and 2 bars, the sequencer at step 1 exactly that many beats later, its clicks with CLICK OFF, the
  *   first of each bar accented; PLAY again changes nothing, STOP cancels it; the external clock never counts in; notes
  *   in its last eighth recorded onto step 1 (held on: tied; let go: one step), earlier ones not.
@@ -61,7 +61,7 @@ static void fresh(void)
     clk_pos = CLK_START; clk_step = 0;
     lim_env = LIM_T; dc_l = dc_r = dce_l = dce_r = 0;
     memset(&clk, 0, sizeof clk);
-    click_req = 0; click_mode = CLICK_OFF; click_lvl = 1; cin_bars = 0;
+    click_req = 0; click_mode = CLICK_OFF; click_lvl = 1; cin_bars = 0; click_usb = 0;
     fx_usb_fixed = 0;
     mi_r = mi_w = 0; midi_in_overflow = 0; midi_beat_samples = 0;
     fm1_in.notes = kb_prev = 0;
@@ -288,6 +288,57 @@ static void usb_clean(void)
     }
 }
 
+/* CLICK TO also applies to count-in, which sounds with CLICK OFF. */
+static void usb_routed(void)
+{
+    enum { BLOCKS = 64, SAMPLES = BLOCKS * CTL };
+    int32_t full[SAMPLES], quiet[SAMPLES], left_right[2u * CTL], usb_mix[2u * CTL];
+    uint32_t i;
+    int ok;
+
+    fresh(); grid_track(); song.master_q12 = MASTER_FULL;
+    cin_bars = 1; song.rec = 1; transport_req = 1;
+    run(BLOCKS);
+    memcpy(full, dac, sizeof full);
+
+    fresh(); grid_track(); song.master_q12 = 1024;
+    cin_bars = 1; song.rec = 1; transport_req = 1;
+    run(BLOCKS);
+    memcpy(quiet, dac, sizeof quiet);
+    check("DAC only: count-in reaches DAC and leaves USB silent", quiet[0] > 0 && usbo[0] == 0);
+
+    fresh(); grid_track(); song.master_q12 = 1024;
+    click_usb = 1; cin_bars = 1; song.rec = 1; transport_req = 1;
+    run(BLOCKS);
+    check("DAC+USB at USB LEVEL MASTER: both carry the same count-in at MASTER's level",
+          !memcmp(quiet, dac, sizeof quiet) && !memcmp(quiet, usbo, sizeof quiet));
+
+    fresh(); grid_track(); song.master_q12 = 1024;
+    fx_usb_fixed = 1; click_usb = 1; cin_bars = 1; song.rec = 1; transport_req = 1;
+    run(BLOCKS);
+    check("DAC+USB at USB LEVEL FIXED: USB carries full click, DAC still follows MASTER",
+          full[0] > quiet[0] && !memcmp(quiet, dac, sizeof quiet) && !memcmp(full, usbo, sizeof full));
+
+    fresh(); grid_track(); song.master_q12 = MASTER_FULL;
+    click_usb = 1; click_mode = CLICK_ON; transport_req = 1;
+    run(BLOCKS);
+    check("DAC+USB routes the metronome during playback",
+          song.playing && usbo[0] > 0 && !memcmp(dac, usbo, sizeof full));
+
+    fresh(); song.master_q12 = MASTER_FULL; click_lvl = 2; click_req = 2;
+    for (i = 0; i < CTL; i++) {
+        left_right[2u * i] = usb_mix[2u * i] = 32767;
+        left_right[2u * i + 1u] = usb_mix[2u * i + 1u] = -32767;
+    }
+    click_render_fixed(left_right, CTL, usb_mix);
+    ok = left_right[0] == 32767 && left_right[1] > -32767;
+    for (i = 0; i < CTL; i++)
+        ok &= left_right[2u * i] >= -32767 && left_right[2u * i] <= 32767 &&
+              left_right[2u * i + 1u] >= -32767 && left_right[2u * i + 1u] <= 32767;
+    check("DAC and fixed USB both saturate a loud stereo mix with the same full-gain click",
+          ok && left_right[2u * 20u + 1u] == -32767 && !memcmp(left_right, usb_mix, sizeof usb_mix));
+}
+
 /* the count-in: PLAY from stop with a track armed */
 static void count_in(void)
 {
@@ -452,6 +503,7 @@ int main(void)
     sound();
     modes();
     usb_clean();
+    usb_routed();
     count_in();
     count_in_notes();
     ext_clock();

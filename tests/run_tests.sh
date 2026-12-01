@@ -76,7 +76,7 @@
 # CLICK (tests/click_test.c, 1.1): the metronome (src/click.c) and the count-in (src/seq.c) through audio.c: each beat at
 #                   the first sample of its block, with a 1/16 track's steps 1 5 9 13 (internal and external clock, DIV 1/8
 #                   and SWING too), the accent, the frequencies, length, LEVEL, MASTER, OFF / REC / ON, USB audio bit for bit
-#                   without it; COUNT-IN 1 / 2 BARS (step 1 exactly N bars after PLAY, STOP cancels, PLAY again nothing,
+#                   without it by default and with click when routed (MASTER and FIXED); COUNT-IN 1 / 2 BARS (step 1 exactly N bars after PLAY, STOP cancels, PLAY again nothing,
 #                   never with an external clock), notes in its last eighth onto step 1; build/click_demo/.
 # USB audio (tests/uac_test.c): the UAC1 descriptors as a host parses them (with and without CDC; 44100 and
 #                   48000 Hz), the ring and packetiser: 44.1 frames per packet, every frame in order (bit for bit),
@@ -343,7 +343,7 @@ if [ -f build/gen/felucca_tables.h ]; then
     $CC -O2 -w -Ibuild/gen -Ifirmware/src -o "$OUT/tail_test" tests/tail_test.c -lm
     run "(2.5, #110) TAIL: a fading note keeps its shape to the DAC (24 bits) and USB (dithered 16), MASTER 100 % and 25 %" "$OUT/tail_test"
     $CC -O2 -w -Ibuild/gen -Ifirmware/src -o "$OUT/click_test" tests/click_test.c -lm
-    run "metronome and count-in: beats sample for sample (internal and external clock), accent, level, MASTER, not in USB, count-in timing, notes onto step 1" "$OUT/click_test"
+    run "metronome and count-in: beats sample for sample, accent, level, MASTER, optional USB routing, count-in timing, notes onto step 1" "$OUT/click_test"
     $CC -O2 -w -Ibuild/gen -Ifirmware/src -o "$OUT/sync_out_test" tests/sync_out_test.c -lm
     run "MENU > AUDIO > SYNC OUT: NO SYNC bit for bit (an old STYLE byte too), L / R SYNC mono + pulses, PPQN 1..24 on the grid, the pulse width, none stopped, USB unchanged" "$OUT/sync_out_test"
     $CC -w -Ibuild/gen -Ifirmware/src -o "$OUT/persistence_test" tests/persistence_test.c -lm
@@ -372,7 +372,7 @@ if [ -f build/gen/felucca_tables.h ]; then
     run "editor: real C protocol, malformed transfers, queue recovery, MENU settings (writes build/host/menu.json)" \
         env MENU_JSON="$OUT/menu.json" "$OUT/editor_test"
     $CC -w -DFELUCCA_CDC=0 -Ibuild/gen -Ifirmware/src -o "$OUT/editor_test_rel" tests/editor_test.c -lm
-    run "editor as build.py builds it (FELUCCA_CDC=0): MENU settings without USB SERIAL (17; id 11 refused)" "$OUT/editor_test_rel"
+    run "editor as build.py builds it (FELUCCA_CDC=0): MENU settings including CLICK TO, without USB SERIAL" "$OUT/editor_test_rel"
     $CC -w -Ibuild/gen -Ifirmware/src -o "$OUT/robust_test" tests/robust_test.c -lm
     run "robustness: crafted sample slots, engine numbers, retained old projects, preset patterns, malformed requests" \
         "$OUT/robust_test"

@@ -2213,9 +2213,11 @@ static void align_sweeps(void)
             for (k = 0; k < 4u; k++) {
                 ui.menu_sel = (uint8_t)i; ui_prefs = k & 1u ? 0xFFu : 0u; settings_hold = (uint8_t)k; settings.lowcut = (uint8_t)(k % 3u);
                 ui_rec_prefs = (uint8_t)((k % 3u) | (k % 3u) << 2 | ((k + 1u) % 3u) << 4);   /* (CLICK, LEVEL, COUNT-IN: each value) */
+                menu_put(MI_CLICK_TO, k >> 1);       /* both routes, at each text size */
                 settings_leds = (uint8_t)(k % LEDS_COUNT); ui.force = 1;   /* (every LEDS name) */
                 draw_menu();
             }
+        menu_put(MI_CLICK_TO, 0);
         cur_name = "sweep: menu tabs sliding";
         for (i = 0; i < MI_COUNT; i++)                  /* every tab, from every place of the bar, S and M */
             for (k = 0; k <= (MTAB_COUNT - 1u) * 16u; k++) {

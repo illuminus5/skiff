@@ -2,8 +2,8 @@
  * Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments */
 /* I2S output (ALNK0 -> external codec) and the
  * audio ISR: per half buffer, blocks of CTL samples: mix_block (fx.c: events ->
- * each synth part -> dist -> level / pan -> sends -> buses -> master) -> USB audio (uac_tap) -> the metronome's
- * click (click.c, the DAC only) -> 24-bit stereo. */
+ * each synth part -> dist -> level / pan -> sends -> buses -> master) -> USB audio (uac_tap) and 24-bit DAC stereo.
+ * (Skiff) The metronome (click.c) is added after the master to the outputs selected by CLICK TO. */
 /* registers: hal/fm1_audio.h */
 #define HALF_WORDS (HALF_FRAMES * 2u)
 #define CPU_AVG (4096u / HALF_FRAMES)   /* halves the load meter averages: ~93 ms whatever the half */
@@ -26,18 +26,53 @@ static uint32_t audio_cpu_rem;                         /* keep the fractional II
 static int16_t scope_buf[SCOPE_N];
 static uint32_t scope_w;
 
+static inline void audio_dac_click(int32_t *out, uint32_t n, int32_t *usb_out)   /* (Skiff) scope and click */
+{
+    uint32_t i;
+    for (i = 1; i < n; i += 2u)                         /* the HOME scope: the music, before the click */
+        scope_buf[scope_w++ & (SCOPE_N - 1u)] = (int16_t)out[2u * i];
+    if (usb_out)
+        click_render_fixed(out, n, usb_out);
+    else
+        click_render(out, n);
+}
+
+#if FELUCCA_UAC
+/* (Skiff) The opt-in path runs only while a click sounds. FIXED needs a copy of the
+ * unscaled mix so USB and the DAC can add the click at their own levels. */
+static __attribute__((noinline)) void audio_click_usb(int32_t *out, uint32_t n)
+{
+    static int32_t fixed_mix[2u * CTL];
+    static uint8_t fixed_lo[2u * CTL];
+    int32_t *usb_out = 0;
+    if (fx_usb_fixed) {
+        memcpy(fixed_mix, out, 2u * n * sizeof *out);
+        memcpy(fixed_lo, dac_lo, 2u * n);
+        usb_fixed_dac(out, n);
+        usb_out = fixed_mix;
+    }
+    audio_dac_click(out, n, usb_out);
+    uac_tap(usb_out ? usb_out : out, usb_out ? fixed_lo : dac_lo, n);
+}
+#endif
+
 static void audio_block(int32_t *out, uint32_t n)       /* mix (fx.c), then Q15 -> 24 bit */
 {
     uint32_t i;
     mix_block(out, n);
 #if FELUCCA_UAC
-    uac_tap(out, dac_lo, n);                            /* the USB audio input: the same master output */
+    if (click_usb && (click_req || clk.env > 0))
+        audio_click_usb(out, n);
+    else
 #endif
-    if (fx_usb_fixed)                                   /* USB LEVEL FIXED: USB took the full level, the DAC */
-        usb_fixed_dac(out, n);                          /* (speaker, headphones) gets MASTER's (fx.c) */
-    for (i = 1; i < n; i += 2u)                         /* the HOME scope: the music, before the click */
-        scope_buf[scope_w++ & (SCOPE_N - 1u)] = (int16_t)out[2u * i];
-    click_render(out, n);                               /* the metronome (click.c): the DAC only, not USB */
+    {
+#if FELUCCA_UAC
+        uac_tap(out, dac_lo, n);                        /* the clean master output */
+#endif
+        if (fx_usb_fixed)                               /* USB LEVEL FIXED: USB took the full level, the DAC */
+            usb_fixed_dac(out, n);                      /* (speaker, headphones) gets MASTER's (fx.c) */
+        audio_dac_click(out, n, 0);
+    }
     for (i = 0; i < n; i++) {                           /* ((2.5, #110) and MASTER's 7 bits below Q15: fx.c dac_lo) */
         out[2u * i] = out[2u * i] * (1 << OUT_SHIFT) + dac_lo[2u * i];
         out[2u * i + 1u] = out[2u * i + 1u] * (1 << OUT_SHIFT) + dac_lo[2u * i + 1u];

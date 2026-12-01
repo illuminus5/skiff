@@ -1592,7 +1592,7 @@ static int test_menu_tabs(void)
     bad += check("MENU tabs: DISPLAY CONTROL AUDIO SYSTEM MIDI ((1.3) MIDI appended), rows in a run, 6 shown fit the page; "
                  "tab gaps constant (S, LARGE)",
                  ok && MTAB_COUNT == 5u && str_eq(MTAB_NAME[0], "DISPLAY") && str_eq(MTAB_NAME[MTAB_MIDI], "MIDI") &&
-                 mtab_rows(MTAB_DISPLAY) == 7u && mtab_rows(MTAB_CONTROL) == 7u && mtab_rows(MTAB_AUDIO) == 9u &&   /* (#27; (2.0) RETURN; (2.5) KEEP SENDS; AUDIO: SYNC OUT, PPQN, INVERT) */
+                 mtab_rows(MTAB_DISPLAY) == 7u && mtab_rows(MTAB_CONTROL) == 7u && mtab_rows(MTAB_AUDIO) == 10u &&
                  mtab_rows(MTAB_SYSTEM) == 6u + FELUCCA_CDC && mtab_rows(MTAB_MIDI) == 16u);   /* ((Skiff) SYSTEM: CPU
                                                          * CLOCK; (Skiff 2.0) USB SERIAL with the console only; (2.2)
                                                          * MIDI: CLOCK OUT, AUTO CHANNEL, NOTES OUT, CC OUT, THRU, REMOTE) */
@@ -7195,6 +7195,10 @@ static int test_click_menu(void)
     turn(EN_PRESET, 1); ok &= ui.menu_sel == MI_COUNTIN;
     turn(EN_K4, 1); ok &= cin_bars == 1u;
     turn(EN_K4, 1); ok &= cin_bars == 2u;
+    turn(EN_PRESET, 1); ok &= ui.menu_sel == MI_CLICK_TO && !click_usb;
+    ok &= MI_TAB[MI_CLICK_TO] == MTAB_AUDIO && str_eq(MI_NAME[MI_CLICK_TO], "CLICK TO") &&
+          str_eq(menu_vname(MI_CLICK_TO, 0), "DAC") && str_eq(menu_vname(MI_CLICK_TO, 1), "DAC+USB");
+    press(B_OCTUP); ok &= click_usb && menu_get(MI_CLICK_TO) == 1u;
     turn(EN_PRESET, 1); ok &= ui.menu_sel == MI_TUNE;     /* ((U3) TUNE) */
     turn(EN_PRESET, 1); ok &= ui.menu_sel == MI_SYNC;     /* (SYNC OUT, SYNC PPQN: AUDIO's last) */
     turn(EN_PRESET, 1); ok &= ui.menu_sel == MI_PPQN;
@@ -7202,7 +7206,21 @@ static int test_click_menu(void)
     turn(EN_PRESET, 1); ok &= ui.menu_sel == MI_LOWCUT;   /* (wraps within AUDIO) */
     press(B_HOME);
     ok &= !ui.menu;
-    bad += check("MENU > AUDIO: PRESETS to CLICK, CLICK LEVEL, COUNT-IN; knobs / OCT step them, applied at once", ok);
+    bad += check("MENU > AUDIO: PRESETS to CLICK, CLICK LEVEL, COUNT-IN and CLICK TO; changes apply at once", ok);
+    {
+        sks_t p;
+        settings_export(&p);
+        settings_reset();
+        ok = !click_usb && menu_get(MI_CLICK_TO) == 0u;
+        ok &= settings_import(&p, sizeof p) == 1;
+        frame();
+        ok &= click_usb && menu_get(MI_CLICK_TO) == 1u;
+        p.s.midi &= (uint8_t)~(PREF_CLICK_USB >> 16);   /* a settings record from before CLICK TO */
+        ok &= settings_import(&p, sizeof p) == 1;
+        frame();
+        ok &= !click_usb && menu_get(MI_CLICK_TO) == 0u;
+        bad += check("CLICK TO: saved across settings reload, older settings and RESET SETTINGS use DAC", ok);
+    }
     {   /* SYNC OUT, SYNC PPQN, SYNC INVERT (sync_out.c): the unit's, in [15][29] (STYLE's, retired): bit 7 INVERT OFF,
          * SYNC OUT bits 5..6, PPQN - 1 XOR 1 bits 0..4; 0 = NO SYNC, 2 PPQN, INVERT ON */
         static const char *const SN[3] = {"NO SYNC: STEREO", "L SYNC: MONO/SYNC", "R SYNC: SYNC/MONO"};
