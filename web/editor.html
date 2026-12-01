@@ -5682,13 +5682,20 @@ function sqInspector() {
     return;
   }
   const i = sq.step, s = dev.steps[i], info = dev.info;
-  const edit = (f) => { const n = sqClone(dev.steps[i]); f(n); sqWrite(new Map([[i, n]])); };
+  const d = dev, track = dev.sel;
+  const edit = (f) => {
+    // A wheel or key edit can fire after the last hit was removed or the track changed.
+    if (dev !== d || dev.sel !== track || !stepOn(dev.steps[i])) return;
+    const n = sqClone(dev.steps[i]);
+    f(n);
+    sqWrite(new Map([[i, n]]));
+  };
   const what = sqIsDrum() ? hitsText(stepLanes(s), stepAccents(s)) : stepNotes(s);
   const tog = (k, on, f) => el("button", { type: "button", class: "tog", "aria-pressed": String(!!on), text: t(k), onclick: () => edit(f) });
   box.replaceChildren(
     el("div", { class: "ttl", text: `${t("sqStep")} ${i + 1}` }, el("small", { text: what || "—" })),
     knob({ label: t("vel"), min: 1, max: 127, value: s.flags & 1 ? 127 : s.vel || 96, def: 96,
-      change: (v) => { sq.vel = v; edit((n) => { n.vel = v; n.flags &= ~1; }); } }),
+      change: (v) => edit((n) => { sq.vel = v; n.vel = v; n.flags &= ~1; }) }),
     ...(info.chance ? [knob({ label: t("chance"), min: 0, max: 100, value: s.chance ?? 100, def: 100, fmt: (v) => v + "%",
       change: (v) => edit((n) => { n.chance = v; }) })] : []),
     ...(info.stepx ? [knob({ label: t("nudge"), min: -32, max: 31, value: s.nudge | 0, def: 0, fmt: (v) => (v > 0 ? "+" : "") + v,

@@ -1152,6 +1152,19 @@ static uint32_t sel_first(const track_t *t)
             return i;
     return NSTEP;
 }
+/* (Skiff) DRUM's velocity belongs to the whole step, and a CHANCE OFF step has no active hits. */
+static int sel_vel_step(const track_t *t, uint32_t i, int drum)
+{
+    return sel_step(t, i) && (!drum || t->step[i % NSTEP].time == ST_NOTE);
+}
+static uint32_t sel_vel_first(const track_t *t, int drum)
+{
+    uint32_t i;
+    for (i = sel_lo(); i <= sel_hi() && i < NSTEP; i++)
+        if (sel_vel_step(t, i, drum))
+            return i;
+    return NSTEP;
+}
 /* (2.0, #25) how many steps note k of step i sounds: 1 + the steps after it holding it on (a TIE, or its pitch tied),
  * inside LEN */
 static uint32_t note_span(const track_t *t, uint32_t i, uint32_t k)

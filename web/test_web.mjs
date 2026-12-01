@@ -33,6 +33,27 @@ const FW_ROOT = process.env.FELUCCA_ROOT || join(HERE, "..");
 
 /* ------------------------------------------------------------ editor protocol --- */
 const html = readFileSync(join(HERE, "editor.html"), "utf8");
+{
+  // A debounced wheel edit can arrive after the drum hit was removed.
+  const dev = { sel: 3, steps: [{ time: 0, hit: 1, vel: 96 }], info: {} };
+  const sq = { step: 0, vel: 96 };
+  let change, writes = 0;
+  const start = html.indexOf("function sqInspector()");
+  const end = html.indexOf('$("sqview").addEventListener', start);
+  const stepOn = html.match(/^const stepOn = .*$/m)[0];
+  vm.runInNewContext(stepOn + "\n" + html.slice(start, end) + "\nsqInspector();", {
+    dev, sq, stepLen: () => 1, $: () => ({ replaceChildren() {} }), t: (k) => k,
+    el: () => null, knob: (k) => { change = k.change; },
+    sqIsDrum: () => true, hitsText: () => "KICK", stepLanes: () => 1, stepAccents: () => 0,
+    sqClone: (s) => ({ ...s }), sqWrite: (ch) => { dev.steps[0] = ch.get(0); writes++; },
+  });
+  change(97);
+  const edited = dev.steps[0].vel === 97 && sq.vel === 97;
+  dev.steps[0] = { time: 2, hit: 0, vel: 0 };
+  change(98);
+  ok(edited && writes === 1 && dev.steps[0].vel === 0 && sq.vel === 97,
+    "drum inspector: a pending velocity edit skips a removed hit");
+}
 const proto = html.slice(html.indexOf("/*PROTO-BEGIN*/"), html.indexOf("/*PROTO-END*/"));
 const E = vm.runInNewContext(proto + `
 ;({ frame, unframe, parse, songReply, req, Link, parseWav, resample, normalize, takeSample, kitZones, LANES, portPairs, apcPorts, apcAction, apcLeds, apcNear, APC, autoTrim, zoomView, rootFromName, buildSlot, makeMockDevice, CMD, SMP,

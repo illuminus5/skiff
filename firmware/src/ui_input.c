@@ -1004,14 +1004,14 @@ static void sel_length(track_t *t, int32_t steps)
         sel_taken(in - 1u);
 }
 /* VELOCITY: every selected step's by the same amount (0, a hit's or an old step's: seq.c's 96) */
-static void sel_velocity(track_t *t, int32_t d)
+static void sel_velocity(track_t *t, int32_t d, int drum)
 {
     uint32_t i;
-    if (sel_first(t) == NSTEP)
+    if (sel_vel_first(t, drum) == NSTEP)
         return;
     run_undo(t, SN_VEL);
     for (i = sel_lo(); i <= sel_hi(); i++)
-        if (sel_step(t, i))
+        if (sel_vel_step(t, i, drum))
             t->step[i].vel = (uint8_t)clamp((int32_t)step_vel(&t->step[i]) + d, 1, 127);
     run_done(t);
 }
@@ -1084,7 +1084,7 @@ static void grid_edit(uint32_t slot, int32_t steps)
         return;
     }
     if (slot == 3u) {
-        sel_velocity(t, accel(EN_K4, steps, 126));
+        sel_velocity(t, accel(EN_K4, steps, 126), 1);
         return;
     }
     run_undo(t, SN_HIT);
@@ -1440,7 +1440,7 @@ static void step_edit(uint32_t slot, int32_t steps)
     else if (slot == 2u)
         sel_length(t, steps);
     else
-        sel_velocity(t, accel(EN_K4, steps, 126));
+        sel_velocity(t, accel(EN_K4, steps, 126), 0);
 }
 
 /* (Skiff phase 5) SEQ > SONG's knobs (ui.c sg): 1 the selected track's entry (A..P), 2 a pattern for it, put in by
