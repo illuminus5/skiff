@@ -11,8 +11,14 @@ typedef struct {
     uint8_t owned[NTRK];                    /* held/pedal notes per track, at most 128 per channel */
     uint8_t ready, semis, cents;
     uint8_t rpn_msb, rpn_lsb;
+    uint8_t bank;                           /* (Skiff) Bank Select MSB: 0 none, 1..16 = CC0 0..15 (midi_bank_pending) */
 } midi_channel_t;
 static midi_channel_t midi_ch[16];
+/* (Skiff) Bank Select per track, for the main loop: ui.mbank (0 none, 1..16 = bank 0..15) and ui.mbank_ms (the
+ * millisecond it came, so a Bank alone can wait for the Program Change that follows). bound in ui.c as mpc_io is;
+ * a build without the UI: none */
+static volatile uint8_t *const mbank_io;
+static volatile uint32_t *const mbank_ms_io;
 /* Low bits: track + 1. High bit: key released, held by its channel's pedal. */
 static uint8_t midi_sel_on[16][128];
 #define midi_notes midi_sel_on
@@ -326,11 +332,37 @@ static void __attribute__((noinline)) midi_cc_map(track_t *t, uint32_t cc, uint3
     midi_cc_set(t, id, value);
 }
 
+/* (Skiff) a Bank Select on channel ch for the track it plays: kept for that channel's next Program Change (c->bank is
+ * set by the caller) and handed to the main loop, which applies it. The audio ISR only notes it, as with a Program
+ * Change. mbank_ms lets a Bank alone select the engine's first sound once the Program Change that may follow has had
+ * time to arrive (ui.c midi_pc_poll) */
+static void midi_bank_pending(uint32_t ch, uint8_t bank)
+{
+    uint32_t k;
+    if (!mbank_io)
+        return;
+    k = trk_index(midi_track(ch));
+    mbank_io[k] = bank;
+    if (mbank_ms_io)
+        mbank_ms_io[k] = fm1_ms;
+}
+
 static void midi_control(uint32_t ch, uint32_t cc, uint32_t value)
 {
     midi_channel_t *c = midi_channel(ch);
     uint32_t i, mask;
     switch (cc) {
+    case 0:                                        /* (Skiff) Bank Select MSB: the engine, then its Program Change */
+        c->bank = (uint8_t)(value < 16u ? value + 1u : 0u);
+        midi_bank_pending(ch, c->bank);
+        break;
+    case 32:                                       /* (Skiff) Bank Select LSB: 0 only (the bank is the MSB) */
+        if (value) {                               /* another LSB: no bank; a Program Change keeps the 1.3 rule */
+            c->bank = 0;
+            if (mbank_io)
+                mbank_io[trk_index(midi_track(ch))] = 0;
+        }
+        break;
     case 1:
         c->wheel = (uint8_t)value;
         break;
@@ -402,6 +434,7 @@ static void __attribute__((noinline)) midi_route_drop(void)
                 midi_release(ch, note);
         c->pedal = c->wheel = 0;
         c->bend = 0;
+        c->bank = 0;                               /* (Skiff) Bank Select is the channel's, as bend and wheel are */
         c->rpn_msb = c->rpn_lsb = 127;
     }
     for (ch = 0; ch < NPART; ch++)
@@ -458,7 +491,11 @@ static void __attribute__((noinline)) midi_event(uint32_t st, uint32_t ch, uint3
         midi_control(ch, d1, d2);
     } else if (st == 0xD0u)
         mod_midi(midi_track(ch), st, d1, d2);
-    else if (st == 0xC0u && mpc_io)                /* ((1.3) Program Change: the main loop loads it, ui.c) */
-        mpc_io[trk_index(midi_track(ch))] = (uint8_t)(0x80u | d1);
+    else if (st == 0xC0u && mpc_io) {              /* ((1.3) Program Change: the main loop loads it, ui.c) */
+        uint32_t k = trk_index(midi_track(ch));
+        if (mbank_io)                               /* (Skiff) with the channel's Bank Select, if it has one */
+            mbank_io[k] = midi_channel(ch)->bank;
+        mpc_io[k] = (uint8_t)(0x80u | d1);
+    }
     mn.quiet = 0;
 }
