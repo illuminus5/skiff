@@ -178,7 +178,7 @@ Edge, over USB MIDI).
 | **Effects** | chorus (CHORUS, FLANGER or PHASER, with FEEDBACK), delay and reverb (ROOM, SPRING or a stereo HALL) as sends; (2.5) the delay MONO, STEREO or PING, each track's PAN reaching it, and with STEREO or PING the chorus's CHORUS and FLANGER in stereo |
 | **Memory** | 4 projects, 32 user sounds, 3 user sample slots; the music comes back at power-on (RESTORE LAST); 6 levels of undo |
 | **Screen** | 240 × 240 colour; a graph on every page; HOME held shows every control's job; 6 themes and colours of your own; LARGE mode with tall cards |
-| **MIDI and USB** | USB MIDI in and out, TRS MIDI in; (2.2) everything the tracks play goes out on their channels (steps, arp, chords, ratchets), MIDI clock and Start / Stop out, a track as an external synth's (EXT), knob CCs out, remote buttons ((2.5) and knobs), a channel for the selected track, TRS-to-USB thru, Song Position in; clock from inside, USB or TRS; MIDI LEARN for any knob; Program Change; a stereo USB audio input to record the master on a computer ([MIDI implementation](#midi-implementation)) |
+| **MIDI and USB** | USB MIDI in and out, TRS MIDI in; (2.2) everything the tracks play goes out on their channels (steps, arp, chords, ratchets), MIDI clock and Start / Stop out, a track as an external synth's (EXT), knob CCs out, remote buttons ((2.5) and knobs), a channel for the selected track, TRS-to-USB thru, Song Position in; clock from inside, USB or TRS; MIDI LEARN for any knob; Program Change and Bank Select (a track's engine and sound, from Wysiwyl too); a stereo USB audio input to record the master on a computer ([MIDI implementation](#midi-implementation)) |
 | **Editor** | in the browser: sounds, steps, the mixer, the song lists, scenes and pattern pool, projects, the DRUM-X kit, the settings, PLAY, STOP and REC |
 | **Audio** | 44.1 kHz |
 
@@ -830,7 +830,8 @@ says otherwise.
 | CC120, CC121, CC123 | sound off, reset controllers, notes off | — |
 | CC 102–115 (REMOTE's channel) | press the 14 buttons | — |
 | CC 116–119, 85–87 (REMOTE's channel) | turn KNOB 1–4, ALGORITHM, PRESETS, SELECT (relative) | — |
-| Program Change | loads the track's *n*th preset of its engine | — |
+| CC0, CC32 (Bank Select) | picks the channel's track engine (see below); CC32 must be 0 | — |
+| Program Change | loads the *n*th preset of the bank's engine (no bank: of the track's own) | — |
 | Clock, Start, Continue, Stop | with CLOCK USB or TRS, from that source | CLOCK OUT ON, CLOCK INT: 24 a beat (stopped too), Start, Stop |
 | Song Position | with CLOCK USB or TRS: Continue starts there (playing: at once) | — |
 | SysEx | the web editor, the installer | the web editor's replies |
@@ -846,6 +847,29 @@ says otherwise.
 | 71 | the engine's resonance | 91 | REVERB send |
 | 72 | RELEASE | 93 | CHORUS send |
 |  |  | 94 | DELAY send |
+
+**Choosing a track's sound from MIDI** (Skiff): a Bank Select and a Program Change choose the engine and the preset
+of the track the channel plays. Wysiwyl's synth cards send exactly that (Bank, then Program). Bank A–N is the engine
+in the order PRESETS shows them; Bank P is the user presets (1–32). Program 1 is the engine's first sound (Wysiwyl
+numbers from 1), the aliases skipped; past the last one nothing changes. A Bank alone loads the engine's first sound
+once the Program Change that may follow has had 20 ms to arrive, and a Program Change without a Bank keeps the 1.3
+rule (the current engine's *n*th preset). T5 and T6 ignore PHYS and GRAIN. The bank belongs to the MIDI channel, as
+bend does: a channel no track hears drops it, and power-on has none. In Wysiwyl, set the synth's port to **Felucca**
+and its channel to the track's channel (T1–T6 are channels 1–6 by default).
+
+| Bank | Engine | Bank | Engine |
+|---|---|---|---|
+| A | ANALOG | I | GRAIN |
+| B | FM6 | J | PHYS |
+| C | PHASE | K | NOISE |
+| D | LOFI | L | SLICE |
+| E | SAMPLE | M | DRUM |
+| F | VOICE | N | DRUM-X |
+| G | TRIO | O | — |
+| H | WHEEL | P | user presets 1–32 |
+
+(The default build: `FELUCCA_FM4=1` puts DIGITAL after FM6 and moves the letters after it by one; a build with
+`FELUCCA_SLICE=0` has no SLICE row.)
 
 **REMOTE** (its channel only; 64 and up: held down, below: let go):
 

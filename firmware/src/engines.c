@@ -138,6 +138,11 @@ static const uint8_t ENGINE_ORDER[NENG_SHOWN] = {
     10,                          /* DRUM */
     14,                          /* DRUM-X */
 };
+/* (Skiff) MIDI Bank Select (CC0): bank 0..NENG_SHOWN-1 is the engine at that place in ENGINE_ORDER, bank 15 (P) the
+ * user presets (ui.c midi_bank_load). A contract like the engine numbers: new engines are appended; a build with fewer
+ * engines leaves the ranks after them unused, and P stays free */
+#define MIDI_BANK_USER 15u
+_Static_assert(NENG_SHOWN <= MIDI_BANK_USER, "MIDI Bank Select P: user presets");
 
 /* the engines one can pick (engine 1 only with FELUCCA_FM4), in ENGINE_ORDER: eng_ok(e), the n-th of them
  * eng_vis(n), e's place among them eng_rank(e), the next / previous one eng_step(e, dir) (wraps) */
