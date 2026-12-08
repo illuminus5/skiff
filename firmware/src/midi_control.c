@@ -447,6 +447,9 @@ static void __attribute__((noinline)) midi_event(uint32_t st, uint32_t ch, uint3
     }
     if (!song.g[G_ROUTE] && midi_slot(ch) < 0 && ch + 1u != mset_ch(MSET(1, 1) & 31u))   /* (CH1-6: a channel no */
         return;                                    /* track is set to; (2.2) AUTO CHANNEL's plays the selected one) */
+    /* (Skiff) Filter local preset selection after THRU has had the original packet. */
+    if ((st == 0xC0u || (st == 0xB0u && (d1 == 0u || d1 == 32u))) && (MSET(15, 17) & MIDI_PC_OFF))
+        return;
     mn.quiet = 1;                                  /* ((2.2) what MIDI IN plays is never sent back out: seq.c mo_note) */
     if (st == 0x90u || st == 0x80u)
         midi_note_event(ch, d1, st == 0x90u ? d2 : 0);

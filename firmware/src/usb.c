@@ -239,6 +239,7 @@ enum { NO_ALL, NO_KEYS, NO_OFF };                  /* NOTES OUT ([15][17] bits 0
 #define MO_CLOCK_OFF 4u                            /* CLOCK OUT OFF */
 #define MO_CC_ON 8u                                /* CC OUT ON */
 #define MO_THRU_ON 16u                             /* THRU ON ((2.5) bit 5: MENU > CONTROL > KEEP SENDS, ui.c) */
+#define MIDI_PC_OFF 64u                            /* (Skiff) ignore incoming preset selection on all tracks */
 static uint32_t mset_ch(uint32_t v) { return v >= 1u && v <= 16u ? v : 0u; }   /* REMOTE, AUTO: 1..16, else OFF (0) */
 
 /* queue an event (a USB-MIDI packet) due at TIMER4 tick due: 0 when the ring is full (nothing changed). The FM-1 with

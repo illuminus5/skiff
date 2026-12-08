@@ -654,13 +654,15 @@ static int test_settings_kept(void)
     int ok;
     out_reset();
     MIDI_BYTE = NO_KEYS | MO_CC_ON | MO_THRU_ON;
+    menu_put(MI_PC, 1);                                /* OFF, saved with the unit */
     AUTO_BYTE = 16;
     CPU2_BYTE = (uint8_t)((CPU2_BYTE & 7u) | 5u << 3);
     ui_mch(3) = MCH_EXT | 6u;                         /* T4 CH 10 EXT */
     ui_mch(5) = MCH_OFF;
     settings_export(&s);
     memset(&favorites, 0, sizeof favorites);
-    ok = settings_import(&s, sizeof s) == 1 && MIDI_BYTE == (NO_KEYS | MO_CC_ON | MO_THRU_ON) && AUTO_BYTE == 16u &&
+    ok = settings_import(&s, sizeof s) == 1 && MIDI_BYTE == (NO_KEYS | MO_CC_ON | MO_THRU_ON | MIDI_PC_OFF) &&
+         menu_get(MI_PC) == 1u && AUTO_BYTE == 16u &&
          (CPU2_BYTE >> 3) == 5u && ui_mch(3) == (MCH_EXT | 6u) && ui_mch(5) == MCH_OFF && trk_ext(3) && trk_moff(5) &&
          trk_midi_ch(3) == 9u && notes_out() == NO_KEYS;
     MIDI_BYTE = AUTO_BYTE = 0;
