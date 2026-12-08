@@ -1041,12 +1041,13 @@ static void setup(int s)
         TSEL->p[P_IA] = s == S_INS_FILTER ? 75 : 30; TSEL->p[P_IB] = 51; TSEL->p[P_IC] = s == S_INS_FILTER ? 19 : 127;
         TSEL->p[P_IMIX] = 110;
         go_title("INSERT"); ui.hot_col = 1; ui.hot_t = 30; break;
-    case S_MENU_MIDI: case S_MENU_MIDI_SCROLL:         /* (1.3) MIDI: LEARN CLEAR's count; scrolled to T6, T2 on 10 */
+    case S_MENU_MIDI: case S_MENU_MIDI_SCROLL:         /* MIDI: LEARN CLEAR's count; PROGRAM CHANGE OFF, T2 on 10 */
         memset(favorites.factory[ENGI_DIGITAL], 0, sizeof favorites.factory[ENGI_DIGITAL]);
         memset(&favorites.factory[15][6], 0, 6);
         (void)ml_learn(74, 0, P_E0); (void)ml_learn(71, 0, P_E0 + 1u); (void)ml_learn(7, 1, P_LEVEL);
         favorites.factory[15][7] = 8;
-        ui.menu = 1; ui.menu_sel = s == S_MENU_MIDI ? MI_LCLEAR : MI_TCH6; break;
+        menu_put(MI_PC, 1);
+        ui.menu = 1; ui.menu_sel = s == S_MENU_MIDI ? MI_LCLEAR : MI_PC; break;
     case S_LFO2:                                       /* (1.3) LFO 2: SYNC 1/4, UNI (the README's picture) */
         TSEL->p[P_LSYNC] = 5; TSEL->p[P_LPOL] = 1; TSEL->p[P_LWAVE] = 1;
         go_title("LFO 2"); ui.hot_col = 0; ui.hot_t = 30; break;
