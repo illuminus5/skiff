@@ -173,17 +173,10 @@ static void graph_chorus(uint16_t c)
 {
     int32_t x, py = 74, a = song.g[G_CDEPTH] * 44 / 127, fb = song.g[G_CFDBK], b = a * fb / 127, ey;
     uint32_t inc = (0xFFFFFFFFu / 216u) * (uint32_t)(1 + song.g[G_CRATE] * 5 / 127), mode = (uint32_t)song.g[G_CMODE];
-    if (mode >= CM_ENSEMBLE && mode <= CM_CLOUDS) {
-        pg_text(12, 16, N_CMODE[mode], T_MID);
-        if (mode == CM_ENSEMBLE) {
-            pg_hline(12, 228, 74, T_LINE);
-            for (int32_t tap = 0; tap < 3; ++tap) {
-                int32_t tx = 52 + tap * 62 + sine_i(fx.cho_ph + (uint32_t)tap * 0x55555555u) * a / 65536;
-                cv_line_t(tx, 74, tx, 40 + tap * 6, c, 3);
-            }
-        }
-        return;
-    }
+    /* Extended modes use the shared control graph, rather than a response
+     * curve for the particular effect. */
+    const char *caption = mode >= CM_ENSEMBLE && mode <= CM_CLOUDS
+        ? N_CMODE[mode] : "DRY AND ITS DRIFTING COPY";
     if (mode == 1u || mode == 2u) {
         if (ux.crypt) {                              /* (CRYPT: ASCII art over its shade, 37 columns of 9 lines, a skull on
                                                       * its highest peak) */
@@ -222,7 +215,7 @@ static void graph_chorus(uint16_t c)
         if (fb)
             cr_art(12, 34, 6, 8, L2, 37, T_MID);
         cr_snake(12, 34, 6, 8, L, 36, T_THEME, CR_EMBER);   /* (its head and tongue inside the frame) */
-        pg_text(12, 16, "DRY AND ITS DRIFTING COPY", T_MID);
+        pg_text(12, 16, caption, T_MID);
         return;
     }
     if (fb) {                                        /* ((Skiff phase 9) FEEDBACK: the copy's copy, fainter, behind: NEON a
@@ -254,7 +247,7 @@ static void graph_chorus(uint16_t c)
     } else if (ux.quark) {
         qk_disc(228, ey, 3, T_ACCENT);
     }
-    pg_text(12, 16, "DRY AND ITS DRIFTING COPY", T_MID);
+    pg_text(12, 16, caption, T_MID);
 }
 
 /* (Skiff phase 9) FX > DRIVE: the TYPE's transfer at the DRIVE, as fx.c track_dist shapes it (its low cut and tone left
