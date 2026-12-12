@@ -6,6 +6,7 @@
  * engine (General MIDI map) on any part; the SAMPLE engine's PERC set is retired (drum_from_perc).
  * Sections: sizes, parameters, voices and engines, tracks and the song, system. */
 #include <stdint.h>
+#include "usb_audio_profile.h"
 
 /* ------------------------------------------------------------ sizes --- */
 #define NVOICE 16                /* voices per part ((2.5) 16: a chord's tails and the next chord, 8 before); the budget

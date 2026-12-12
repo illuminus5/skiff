@@ -2,6 +2,9 @@
  * Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments */
 /* Effects: per-track DIST insert, then sends into three
  * shared buses (chorus, tempo delay, reverb). Mono buses (HALL with its stereo difference), stereo dry mix. */
+#if FELUCCA_USB8
+#include "usb8_stems.h"
+#endif
 #define DLY_LEN 65536u           /* 1.49 s: 1/4 at 40 BPM fits */
 #define CHO_LEN 2048u
 static int16_t dly_buf[DLY_LEN] __attribute__((section(".pool")));
@@ -1036,7 +1039,7 @@ static __attribute__((noinline)) void rev_switch(const int32_t *rev_in, int32_t 
  * wet out (the same to both sides; HALL's stereo difference in rev_side, hl.side set; (2.5) the chorus's and the
  * delay's in a stereo MODE too) */
 static int32_t fx_sd[CTL] __attribute__((section(".pool")));   /* (2.5) the chorus's and the delay's left minus right */
-static void fx_buses(const int32_t *cho_in, const int32_t *dly_in, const int32_t *dly_inr, const int32_t *rev_in,
+static __attribute__((noinline)) void fx_buses(const int32_t *cho_in, const int32_t *dly_in, const int32_t *dly_inr, const int32_t *rev_in,
                      int32_t *wet, uint32_t n)
 {
     uint32_t i, want = (uint32_t)song.g[G_DMODE] <= DM_PING ? (uint32_t)song.g[G_DMODE] : DM_MONO;
@@ -1079,11 +1082,24 @@ static void fx_buses(const int32_t *cho_in, const int32_t *dly_in, const int32_t
     else                                                /* MONO, as before) */
         dly_mono(dly_in, wet, n, fb, col, dmix);
     rt = (uint32_t)song.g[G_RTYPE] <= 3u ? song.g[G_RTYPE] : 0;   /* (phase 9) HALL) */
+#if FELUCCA_USB8
+    int32_t before_reverb[CTL];
+    if (usb8_active)
+        for (i = 0; i < n; ++i) {
+            before_reverb[i] = wet[i];
+            usb8_store(7, i, wet[i]);
+        }
+#endif
     hl.side = 0;
     if (rt != fx.rtype)
         rev_switch(rev_in, wet, n, rt);
     else
         rev_model((uint32_t)rt, rev_in, wet, n);
+#if FELUCCA_USB8
+    if (usb8_active)
+        for (i = 0; i < n; ++i)
+            usb8_store(6, i, wet[i] - before_reverb[i]);
+#endif
     if (split)
         sd = fx_sd;
     if (sd) {                                           /* ((2.5) the chorus's and the delay's sides, with HALL's) */
@@ -1387,6 +1403,9 @@ static __attribute__((noinline)) AUDIO_RAM void lpan_mix(track_t *t, const int32
     uint32_t i;
     xmax = 0x7FFFFFFF / ((xmax > r ? xmax : r) | 1);
     de = dly_send_r(&dl, gl, gr);
+#if FELUCCA_USB8
+    int32_t *stem = usb8_stems[(uint32_t)(t - trk)];
+#endif
     for (i = 0; i < n; i++) {
         int32_t x = lvl_mul(b[i], lvl), a = x < 0 ? -x : x, xs = clamp(x, -xmax, xmax);
         int32_t yl = lvl_mul(d[i], lvl), yr = lvl_mul(e[i], lvl);
@@ -1400,8 +1419,13 @@ static __attribute__((noinline)) AUDIO_RAM void lpan_mix(track_t *t, const int32
             SM(e)[i] += mulq15(xs, de);
         if (r)
             SM(v)[i] += mulq15(xs, r);
-        SM(l)[i] += ((x - yl) * gl + 2048) >> 12;
-        SM(r)[i] += ((x - yr) * gr + 2048) >> 12;
+        int32_t left = ((x - yl) * gl + 2048) >> 12;
+        int32_t right = ((x - yr) * gr + 2048) >> 12;
+        SM(l)[i] += left;
+        SM(r)[i] += right;
+#if FELUCCA_USB8
+        stem[i] = left + right;
+#endif
     }
     t->peak = pk;
 }
@@ -1446,6 +1470,9 @@ static __attribute__((noinline)) AUDIO_RAM void mix_spread(track_t *t, int32_t *
         lpan_mix(t, b, d, e, n SM_ARG(sm));
         return;
     }
+#if FELUCCA_USB8
+    int32_t *stem = usb8_stems[k];
+#endif
     for (i = 0; i < n; i++) {
         int32_t x = lvl_mul(b[i], lvl), a = x < 0 ? -x : x, y = lvl_mul(d[i], lvl);
         int32_t xs = clamp(x, -xmax, xmax);
@@ -1459,8 +1486,13 @@ static __attribute__((noinline)) AUDIO_RAM void mix_spread(track_t *t, int32_t *
             SM(e)[i] += mulq15(xs, de);
         if (r)
             SM(v)[i] += mulq15(xs, r);
-        SM(l)[i] += ((x * glm + 2048) >> 12) + ((y * gld + 2048) >> 12);   /* ((2.5) rounded) */
-        SM(r)[i] += ((x * grm + 2048) >> 12) + ((y * grd + 2048) >> 12);
+        int32_t left = ((x * glm + 2048) >> 12) + ((y * gld + 2048) >> 12);
+        int32_t right = ((x * grm + 2048) >> 12) + ((y * grd + 2048) >> 12);
+        SM(l)[i] += left;
+        SM(r)[i] += right;
+#if FELUCCA_USB8
+        stem[i] = left + right;
+#endif
     }
     t->peak = pk;
 }
@@ -1574,6 +1606,9 @@ static void mix_part(track_t *t, uint32_t n SM_DECL)
             AUDIO_FAR(perf_mute)((uint32_t)(t - trk), b, n);   /* key held, (2.0) a MUTE, the ramp back */
         if ((duck_on >> (t - trk)) & 1u)
             duck_apply((uint32_t)(t - trk), b, n);      /* (Skiff) duck.c: under its source's hits */
+#if FELUCCA_USB8
+        int32_t *stem = usb8_stems[(uint32_t)(t - trk)];
+#endif
         for (i = 0; i < n; i++) {
             int32_t x = lvl_mul(b[i], lvl), a = x < 0 ? -x : x;   /* ((2.5, #110) rounded, no bits lost) */
             int32_t xs = clamp(x, -xmax, xmax);         /* sends: mulq15 would overflow */
@@ -1587,8 +1622,13 @@ static void mix_part(track_t *t, uint32_t n SM_DECL)
                 SM(e)[i] += mulq15(xs, de);
             if (r)
                 SM(v)[i] += mulq15(xs, r);
-            SM(l)[i] += (x * gl + 2048) >> 12;
-            SM(r)[i] += (x * gr + 2048) >> 12;
+            int32_t left = (x * gl + 2048) >> 12;
+            int32_t right = (x * gr + 2048) >> 12;
+            SM(l)[i] += left;
+            SM(r)[i] += right;
+#if FELUCCA_USB8
+            stem[i] = left + right;
+#endif
         }
         t->peak = pk;
     }
@@ -1680,11 +1720,17 @@ static __attribute__((noinline)) AUDIO_RAM void perf_master(int32_t *out, uint32
     }
 }
 
-static void mix_block(int32_t *out, uint32_t n)
+/* Keep the block mixer separate from the DMA interrupt's half-buffer loop
+ * so its state and branches do not extend the interrupt frame. */
+static __attribute__((noinline)) void mix_block(int32_t *out, uint32_t n)
 {
     uint32_t i;
     int perf;
     int32_t mg = fx_usb_fixed ? MASTER_FULL : (int32_t)song.master_q12;   /* (USB LEVEL FIXED: MASTER after) */
+#if FELUCCA_USB8
+    if (usb8_active)
+        usb8_clear();
+#endif
     for (i = 0; i < n; i++)
         send_c[i] = send_d[i] = send_e[i] = send_r[i] = mix_l[i] = mix_r[i] = 0;
     if (thr_out)

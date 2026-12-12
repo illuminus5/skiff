@@ -23,6 +23,32 @@ The focused DSP test passed with address and undefined-behavior sanitizers. All 
 | 44.1 kHz USB | 2,632 bytes |
 | 44.1 kHz USB and editor screen casting disabled | 1,268 bytes |
 
-The reduced diagnostic target uses `FELUCCA_UAC_48K=0 FELUCCA_CAST=0 FELUCCA_ICONS=0 ./build.sh`. It linked at 580,188 bytes, leaving 1,376 bytes of the 581,564-byte app slot. It uses stereo USB. The eight-channel route port still requires flash and timing verification.
+The reduced diagnostic target uses `FELUCCA_UAC_48K=0 FELUCCA_CAST=0 FELUCCA_ICONS=0 ./build.sh`. It linked at 580,188 bytes, leaving 1,376 bytes of the 581,564-byte app slot. It used stereo USB for the initial diagnosis. The eight-channel results are below.
 
 On that configuration, the disassembly check passed TIMER5 at a cost of 22,579 (limit 23,185) and flagged ALNK0 at 20,680 (limit 1,392). Clean 2.8 with the same flags scored 21,009 and 1,356 respectively. These are static estimates from the existing test. No hardware was flashed.
+
+## Eight-channel FM-1 profile
+
+Build with the existing FM-1 toolchain and SDK:
+
+```sh
+FELUCCA_USB8=1 ./build.sh
+```
+
+This UAC1 profile advertises eight discrete 16-bit channels at 44.1 kHz. Channels 1–6 carry the six tracks as mono stems after the track's insert, slicer, mute, duck, level, and pan. Channel 7 carries the reverb's mono return. Channel 8 carries the combined chorus and delay mono return. The stereo DAC mix is independent of the USB channel map. The profile has fixed routes. It keeps editor screen casting and disables parameter icons by default to fit the FM-1 slot.
+
+The mixer computes each track's stereo sum from the same samples it adds to the DAC mix. Each track has its own aligned block. The main core clears the blocks before rendering and packs the USB frame after the worker completes. Reverb and the combined modulation and delay return are captured at their bus boundaries. The transport publishes only complete frames and repeats the entire previous frame on underrun.
+
+For a host check after generating the firmware tables:
+
+```sh
+cc -O2 -w -Ibuild/gen -Ifirmware/src tests/usb8_test.c -lm -o build/usb8_test
+build/usb8_test
+cc -O2 -w -DFELUCCA_USB8=1 -DVOICES_2CORE=8 -pthread -Ibuild/gen -Ifirmware/src tests/dualcore_test.c -lm -o build/dualcore_usb8
+build/dualcore_usb8
+python3 tests/target_budget.py build/felucca.dis
+```
+
+The target checks use disassembly estimates. The block mixer and effects bus processor are out of line, so the ALNK0 figure is for the interrupt itself. The existing per-function budgets for the track, spread, and lane pan loops still apply. Physical stream timing, enumeration and audio on the FM-1 need hardware observation.
+
+The built app uses 581,488 of 581,564 bytes, leaving 76 bytes of flash. Static data uses 92,792 of 94,208 bytes. The shared pool keeps 8,252 bytes free, and RAM code plus scratch uses 30,808 of 32,512 bytes. All target budgets passed with their existing thresholds. ALNK0 scored 316 and TIMER5 scored 22,251. The default Apple Silicon host CPU check still flags the same five entries observed on clean Skiff 2.8. Audio hashes matched for all 208 renders, and the DAC and USB stem samples matched across all tested splits in 44 dual-core scenes. The USB test verified eight-channel descriptors, every slot's PCM ordering, independent track isolation, wraparound, underrun repetition, overrun handling, SHIMMER on channel 7, and each extended chorus or delay mode on channel 8. The package passed the simulated OTA entry and loader tests. No FM-1 was flashed.

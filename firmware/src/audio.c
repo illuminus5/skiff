@@ -115,6 +115,9 @@ void fm1_alnk0_irq(void)                       /* via isr_alnk0 (hal/fm1_isr.S) 
         }
 #if FELUCCA_UAC
         uac_render_start();
+#if FELUCCA_USB8
+        usb8_active = uac.feed;
+#endif
 #endif
         for (b = 0; b < HALF_FRAMES; b += CTL) {
             mo.tick = t0 + (HALF_FRAMES + b) * DAC_TICKS;   /* when this block plays ((2.2) MIDI OUT, usb.c; seq.c kb_lat) */
