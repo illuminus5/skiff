@@ -232,7 +232,15 @@ static inline int32_t soundplus_frame(uint32_t frame, uint32_t phase)
     const int16_t *samples = SOUNDPLUS_WAVES[frame];
     uint32_t index = phase >> 26;
     int32_t fraction = (phase >> 18) & 255u;
-    return samples[index] + ((samples[index + 1u] - samples[index]) * fraction >> 8);
+    int32_t a, b;
+    if (index < 32u) {
+        a = samples[index];
+        b = samples[index + 1u];
+    } else {
+        a = -samples[64u - index];
+        b = -samples[63u - index];
+    }
+    return a + ((b - a) * fraction >> 8);
 }
 
 static inline int32_t palette_wave(uint32_t wave, uint32_t phase, uint32_t step)

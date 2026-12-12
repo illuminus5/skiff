@@ -149,9 +149,39 @@ static void graph_reverb(uint16_t c)
 /* (Skiff phase 9) FLANGER's and PHASER's response at x of 0 .. 216 (low .. high), Q15 (32768: as the dry; up to
  * twice): FLANGER the comb of the dry and its copy, DEPTH more teeth, FEEDBACK sharper and higher; PHASER the two
  * notches of its four stages, DEPTH wider, FEEDBACK a peak beside each */
+/* Sketches of the effect, across time or frequency as the caption describes. */
+static const int8_t CHO_SKETCH[][13] = {
+    [CM_ENSEMBLE - CM_ENSEMBLE]  = {0, 0, 0, 25, 5, 0, 31, 5, 0, 22, 5, 0, 0},
+    [CM_RESO - CM_ENSEMBLE]      = {0, 0, 1, 2, 5, 13, 31, 13, 5, 2, 1, 0, 0},
+    [CM_VOWEL - CM_ENSEMBLE]     = {0, 1, 5, 26, 9, 4, 4, 8, 31, 10, 3, 1, 0},
+    [CM_TAPE_ECHO - CM_ENSEMBLE] = {31, 7, 0, 0, 22, 4, 0, 0, 12, 3, 0, 0, 5},
+    [CM_TRANSIENT - CM_ENSEMBLE] = {0, 0, 0, 31, 20, 13, 8, 5, 3, 2, 1, 0, 0},
+    [CM_PALME - CM_ENSEMBLE]     = {0, 2, 27, 4, 2, 30, 4, 2, 23, 4, 1, 0, 0},
+    [CM_PING_PONG - CM_ENSEMBLE] = {31, 7, 0, 0, -22, -4, 0, 0, 12, 3, 0, 0, -5},
+    [CM_CLOUDS - CM_ENSEMBLE]    = {0, 7, 15, 25, 18, 25, 19, 14, 20, 13, 8, 4, 0},
+};
+static const char *const CHO_CAPTION[] = {
+    "THREE MODULATED TAPS",
+    "A TUNED RESONANCE",
+    "TWO VOCAL FORMANTS",
+    "REPEATS WITH WOW AND FLUTTER",
+    "ACCENT THE ATTACK",
+    "THREE RESONANT TAPS",
+    "ECHOES ACROSS LEFT AND RIGHT",
+    "OVERLAPPING GRAINS",
+};
+
 static int32_t pg_cho_resp(uint32_t mode, int32_t x)
 {
     int32_t fb = song.g[G_CFDBK], dp = song.g[G_CDEPTH], v, k, h;
+    if (mode >= CM_ENSEMBLE && mode <= CM_CLOUDS) {
+        const int8_t *shape = CHO_SKETCH[mode - CM_ENSEMBLE];
+        uint32_t segment = (uint32_t)x / 18u;
+        int32_t a = shape[segment], r = x - (int32_t)segment * 18;
+        int32_t b = shape[segment < 12u ? segment + 1u : segment];
+        int32_t height = (a * 18 + (b - a) * r) * (48 + dp / 2);
+        return mode == CM_PING_PONG ? 32768 + height / 2 : height;
+    }
     if (mode == 1u) {
         uint32_t n = 4u + (uint32_t)dp * 6u / 127u;
         v = sine_i((uint32_t)x * n * 9942053u + 0x40000000u);   /* (cos: 2^31 / 216 a px and tooth) */
@@ -173,11 +203,10 @@ static void graph_chorus(uint16_t c)
 {
     int32_t x, py = 74, a = song.g[G_CDEPTH] * 44 / 127, fb = song.g[G_CFDBK], b = a * fb / 127, ey;
     uint32_t inc = (0xFFFFFFFFu / 216u) * (uint32_t)(1 + song.g[G_CRATE] * 5 / 127), mode = (uint32_t)song.g[G_CMODE];
-    /* Extended modes use the shared control graph, rather than a response
-     * curve for the particular effect. */
     const char *caption = mode >= CM_ENSEMBLE && mode <= CM_CLOUDS
-        ? N_CMODE[mode] : "DRY AND ITS DRIFTING COPY";
-    if (mode == 1u || mode == 2u) {
+        ? CHO_CAPTION[mode - CM_ENSEMBLE] : "DRY AND ITS DRIFTING COPY";
+    int sketch = mode >= CM_ENSEMBLE && mode <= CM_CLOUDS;
+    if (mode == CM_FLANGER || mode == CM_PHASER || sketch) {
         if (ux.crypt) {                              /* (CRYPT: ASCII art over its shade, 37 columns of 9 lines, a skull on
                                                       * its highest peak) */
             uint8_t L[37];
@@ -200,7 +229,8 @@ static void graph_chorus(uint16_t c)
             }
             pg_hline(12, 228, 84, T_LINE);           /* (the dry's level) */
         }
-        pg_text(12, 16, mode == 1u ? "THE DRY AND ITS COPY: A COMB, SWEPT" : "FOUR STAGES: TWO NOTCHES, SWEPT", T_MID);
+        pg_text(12, 16, sketch ? caption : mode == CM_FLANGER
+            ? "THE DRY AND ITS COPY: A COMB, SWEPT" : "FOUR STAGES: TWO NOTCHES, SWEPT", T_MID);
         return;
     }
     pg_hline(12, 228, 74, T_MID);
