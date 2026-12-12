@@ -430,7 +430,7 @@ static const preset_t ANALOG_PRESETS[] = {
     {"CITY LIGHTS", {AW_SUPERSAW, 20, 72, 37, 99, 26, 6, 60}, {14, 60, 96, 55}, 0, 0, FX(0, 47, 36, 45), TAG(PT_KEYS)},
     {"DREAM LEAD", {AW_SUPERSAW, 25, 96, 19, 94, 23, 13, 66}, {13, 83, 118, 62}, 0, 1, FX(6, 45, 45, 53), TAG(PT_LEAD)},
     {"SOFT HORIZON", {AW_SUPERSAW, 9, 87, 42, 56, 6, 0, 30}, {87, 88, 98, 105}, 0, 0, FX(0, 59, 20, 75), TAG(PT_PAD)},
-    {"GLASS KEYS", {AW_WAVETABLE, 13, 92, 70, 117, 12, 0, 39}, {2, 83, 43, 57}, 0, 0, FX(0, 25, 25, 45), TAG(PT_KEYS)},
+    {"PRISM KEYS", {AW_WAVETABLE, 13, 92, 70, 117, 12, 0, 39}, {2, 83, 43, 57}, 0, 0, FX(0, 25, 25, 45), TAG(PT_KEYS)},
     {"DIGITAL SILK", {AW_WAVETABLE, 31, 84, 101, 89, 10, 0, 51}, {34, 83, 98, 68}, 0, 0, FX(0, 45, 17, 50), TAG(PT_PAD)},
     {"MOON BASS", {AW_WAVETABLE, 10, 68, 0, 49, 22, 10, 23}, {2, 65, 100, 32}, 0, 1, FX(3, 10, 5, 14), TAG(PT_BASS)},
     {"CRYSTAL PAD", {AW_WAVETABLE, 34, 107, 74, 120, 9, 0, 41}, {67, 90, 111, 90}, 0, 0, FX(0, 55, 32, 72), TAG(PT_PAD)},
