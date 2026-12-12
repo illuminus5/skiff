@@ -33,15 +33,37 @@ const FW_ROOT = process.env.FELUCCA_ROOT || join(HERE, "..");
 
 /* ------------------------------------------------------------ editor protocol --- */
 const html = readFileSync(join(HERE, "editor.html"), "utf8");
+{
+  // A debounced wheel edit can arrive after the drum hit was removed.
+  const dev = { sel: 3, steps: [{ time: 0, hit: 1, vel: 96 }], info: {} };
+  const sq = { step: 0, vel: 96 };
+  let change, writes = 0;
+  const start = html.indexOf("function sqInspector()");
+  const end = html.indexOf('$("sqview").addEventListener', start);
+  const stepOn = html.match(/^const stepOn = .*$/m)[0];
+  vm.runInNewContext(stepOn + "\n" + html.slice(start, end) + "\nsqInspector();", {
+    dev, sq, stepLen: () => 1, $: () => ({ replaceChildren() {} }), t: (k) => k,
+    el: () => null, knob: (k) => { change = k.change; },
+    sqIsDrum: () => true, hitsText: () => "KICK", stepLanes: () => 1, stepAccents: () => 0,
+    sqClone: (s) => ({ ...s }), sqWrite: (ch) => { dev.steps[0] = ch.get(0); writes++; },
+  });
+  change(97);
+  const edited = dev.steps[0].vel === 97 && sq.vel === 97;
+  dev.steps[0] = { time: 2, hit: 0, vel: 0 };
+  change(98);
+  ok(edited && writes === 1 && dev.steps[0].vel === 0 && sq.vel === 97,
+    "drum inspector: a pending velocity edit skips a removed hit");
+}
 const proto = html.slice(html.indexOf("/*PROTO-BEGIN*/"), html.indexOf("/*PROTO-END*/"));
 const E = vm.runInNewContext(proto + `
 ;({ frame, unframe, parse, songReply, req, Link, parseWav, resample, normalize, takeSample, kitZones, LANES, portPairs, apcPorts, apcAction, apcLeds, apcNear, APC, autoTrim, zoomView, rootFromName, buildSlot, makeMockDevice, CMD, SMP,
-   UP, bank, capturePatch, auditionPatch, lightRefuses, startWatch, libraryFile, readLibraryFile, paramKeys, patternFromSteps, stepsFromPattern, upName,
+   UP, bank, bankPlan, capturePatch, auditionPatch, lightRefuses, startWatch, libraryFile, readLibraryFile, paramKeys, patternFromSteps, stepsFromPattern, upName,
    mixer, parseNotes, parseHits, hitsText, gridFromSteps, LANE_NOTE, LANE_OF, readDevicePreferences, devicePresetRows, TC_NAMES, engineOrder, ENGINE_ORDER, aliasOf, fmtValue, FM6, enumShown, F,
    FM4, fromDigital, fromPerc, DRUM_KIT_E, DX_KIT_DEF, DX_KITS, DRUMX_PKIT,
    PAL_BUILTIN, PAL_ROLES, colorWarnings, customTokens, hex565, from565hex, mix565, luma565,
    MENU: typeof MENU === "undefined" ? null : MENU, MENU_TABS: typeof MENU_TABS === "undefined" ? null : MENU_TABS,
-   readDeviceMenu: typeof readDeviceMenu === "undefined" ? null : readDeviceMenu })`,
+   readDeviceMenu: typeof readDeviceMenu === "undefined" ? null : readDeviceMenu,
+   knownLayout, LAYOUT, layoutExtra, G_SKIP, rowLabel, P_LANES })`,
 { setTimeout, clearTimeout, setInterval, clearInterval, console });
 
 async function editorMock() {
@@ -1033,6 +1055,11 @@ async function editorTransportNames() {
   x = E.parse[C.TRANSPORT](await rq(E.req.transport(4)));
   ok(x.rec === 1 << x.sel && x.playing, "transport: REC arms the selected track and starts (as its button)");
   ok(E.parse[C.TRANSPORT]([0, 1, 0, 2, 5, 1]).pending === 2 && E.req.transport()[1].length === 0, "transport: a pending STOP read; the state asks nothing");
+  x = E.parse[C.TRANSPORT](await rq(E.req.transport(2)));
+  const xp = E.parse[C.TRANSPORT](await rq(E.req.transport(1)));
+  ok(x.saved === 0 && xp.saved === 1 && E.parse[C.TRANSPORT](await rq(E.req.transport(2))).saved === 0 &&
+     E.parse[C.TRANSPORT]([0, 0, 0, 0, 0, 0, 2]).saved === 2 && E.parse[C.TRANSPORT]([0, 0, 0, 0, 0, 0]).saved === -1,
+     "transport: (2.8, #186) saved: 0 stopped and written, 1 not yet (the mock playing), 2 RESTORE LAST OFF; -1 from firmware before it");
   let p = E.parse[C.PROJ_NAME](await rq(E.req.projName()));
   ok(p.cur === -1 && p.slots[0].used && !p.slots[1].used && p.slots[1].name === "", "projects: the names (A used, none loaded)");
   p = E.parse[C.PROJ_NAME](await rq(E.req.projName(1, 1, "my song")));
@@ -1049,6 +1076,10 @@ async function editorTransportNames() {
   const o = attachMock({ noProj: true });
   ok(!E.parse[C.INFO](await o.rq(E.req.info())).skiff, "projects: firmware without them (no 57): the editor shows none");
   o.done();
+  const o2 = attachMock({ noSaved: true });
+  await o2.rq(E.req.info());
+  ok(E.parse[C.TRANSPORT](await o2.rq(E.req.transport())).saved === -1, "transport: firmware before 2.8 (six bytes): no saved state");
+  o2.done();
 }
 
 /* (Skiff W3) POOL, LIST, PERFORM (INFO 57 01 31): the pool, the lists, the scenes and staged mutes, as the device's
@@ -1363,6 +1394,82 @@ async function preferenceReplies() {
   link.close();
 }
 
+/* (2.5 on) the Sound tab's grouped layout with what the devices report (2.7.2's P_COUNT 148, P_E0 140, G_COUNT 28,
+   the FM-1's and the MPC core's alike): the layout, not the plain list (whose note only that branch shows); for every
+   engine each value the track's engine uses placed exactly once (or on purpose not on the Sound tab: NOT_HERE), a
+   newer firmware's at the end; a value taken out of the groups fails */
+const range = (a, b) => Array.from({ length: b - a }, (_, i) => a + i);
+const NOT_HERE = (eng) => new Set([8,                                     /* ENV DEST's FX: nothing reads it */
+  ...(eng === "DIGITAL" ? [] : range(61, 81)),                            /* the FM operator ENVs: DIGITAL's (retired) */
+  ...(["DRUM", "DRUM-X"].includes(eng) ? [] : [...range(83, 91), ...range(127, 135)]),   /* the lanes' levels, pans */
+  ...(eng === "DRUM" ? [] : range(101, 117))]);                           /* the lanes' tunes, decays: DRUM's */
+function layoutCover(info, pdesc, gdesc, eng, layout = E.LAYOUT(info.pe0, eng)) {   /* [what is wrong] */
+  const n = new Map(), mark = (s, id) => n.set(s + ":" + id, (n.get(s + ":" + id) || 0) + 1), bad = [];
+  for (const g of layout) {
+    if (g.mod != null) range(g.mod, g.mod + 12).forEach((id) => mark(0, id));   /* (MOD: four slots, SRC DST AMT) */
+    else for (const [, s, ids] of g.pages) ids.forEach((id) => mark(s, id));
+  }
+  const x = E.layoutExtra(info);
+  x.p.forEach((id) => mark(0, id)), x.g.forEach((id) => mark(1, id));
+  const gEngine = gdesc.findIndex((d) => d && (d.label === "ENGINE" || d.label === "ENG"));
+  mark(1, gEngine);                                                       /* (the Sound tab's engine select) */
+  const vis = (d) => d && d.max > d.min && d.label !== "-";
+  for (let id = 0; id < info.pcount; id++) {
+    const want = id >= info.pe0 ? 1 : NOT_HERE(eng).has(id) ? 0 : vis(pdesc[id]) ? 1 : -1, got = n.get("0:" + id) || 0;
+    if (want >= 0 ? got !== want : got > 1) bad.push(`${eng} track ${id} ${pdesc[id] && pdesc[id].label}: ${got}`);
+  }
+  for (let id = 0; id < info.gcount; id++) {
+    const d = gdesc[id], want = vis(d) && !E.G_SKIP.has(d.label) ? 1 : -1, got = n.get("1:" + id) || 0;
+    if (want >= 0 ? got !== want : got > 1) bad.push(`${eng} global ${id} ${d && d.label}: ${got}`);
+  }
+  return bad;
+}
+async function soundLayout() {
+  for (const [what, opt] of [["an FM-1 (2.7.2)", {}]]) {
+    const { rq, done } = attachMock(opt);
+    const C = E.CMD, info = E.parse[C.INFO](await rq(E.req.info())), pdesc = [], gdesc = [];
+    for (let i = 0; i < info.pcount; i++) pdesc.push(E.parse[C.DESC](await rq(E.req.desc(0, i))));
+    for (let i = 0; i < info.gcount; i++) gdesc.push(E.parse[C.DESC](await rq(E.req.desc(1, i))));
+    done();
+    ok(info.pcount === 148 && info.pe0 === 140 && info.gcount === 28 && E.knownLayout(info),
+       `Sound: ${what} (P_COUNT 148, P_E0 140, G_COUNT 28): the grouped layout, not the plain list's note`);
+    const engs = info.engines.filter((e) => e && e !== "-"), bad = engs.flatMap((e) => layoutCover(info, pdesc, gdesc, e));
+    bad.slice(0, 8).forEach((b) => console.log("  " + b));
+    ok(engs.length >= 14 && !bad.length, `Sound: ${what}: every value each of ${engs.length} engines uses, exactly once`);
+    const cut = E.LAYOUT(info.pe0, "ANALOG").map((g) => g.pages ?   /* (mutation: CHORUS's send out of FX) */
+      { ...g, pages: g.pages.map(([t, s, ids]) => [t, s, t === "FX" ? ids.filter((id) => id !== 34) : ids]) } : g);
+    ok(layoutCover(info, pdesc, gdesc, "ANALOG", cut).some((b) => / track 34 /.test(b)),
+       `Sound: ${what}: mutation, a value taken out of the groups, fails`);
+    /* DRUM's PAN, TUNE, DECAY pages and DRUM-X's PAN pages: each lane's row by its drum, the LANES row's own label */
+    const drums = E.P_LANES.map((i) => pdesc[i].label);
+    const lanes = (eng, label = E.rowLabel) => {        /* [what is wrong, the pages seen] */
+      const bad = [], seen = [];
+      for (const kind of ["PAN", "TUNE", "DECAY"]) {
+        const ids = E.LAYOUT(info.pe0, eng).flatMap((g) => (g.pages || []).filter(([t]) => t === kind || t === kind + " 2"))
+          .flatMap(([t, , ids]) => (seen.push(t), ids));
+        if (!ids.length) continue;
+        const got = ids.map((id) => label(pdesc, info.pe0, id));
+        if (got.join() !== drums.join() || new Set(got).size !== 8) bad.push(`${eng} ${kind}: ${got.join()}`);
+      }
+      return { bad, seen };
+    };
+    const dr = lanes("DRUM"), dx = lanes("DRUM-X");
+    [...dr.bad, ...dx.bad].forEach((b) => console.log("  " + b));
+    ok(drums.join() === "KICK,SNARE,CLAP,CL HAT,OP HAT,TOM,RIM,BELL" && !dr.bad.length && !dx.bad.length &&
+       dr.seen.join() === "PAN,PAN 2,TUNE,TUNE 2,DECAY,DECAY 2" && dx.seen.join() === "PAN,PAN 2",
+       `Sound: ${what}: DRUM's PAN, TUNE, DECAY pages, DRUM-X's PAN pages: each row its drum (KICK .. BELL), eight different`);
+    const plain = (p, pe0, id) => (id === 130 ? p[id].label : E.rowLabel(p, pe0, id));   /* (mutation: CL HAT's PAN plain) */
+    ok(lanes("DRUM", plain).bad.length && lanes("DRUM-X", plain).bad.length,
+       `Sound: ${what}: mutation, one lane row back to its plain label (PAN), fails`);
+  }
+  ok(E.rowLabel({ 101: { label: "WAVE" }, 83: { label: "KICK" } }, 101, 101) === "WAVE",
+     "Sound: a firmware before the lanes' TUNE (P_E0 101): id 101 keeps its own label");
+  const newer = { pcount: 150, pe0: 142, gcount: 29 }, x = E.layoutExtra(newer);
+  ok(E.knownLayout(newer) && x.p.join() === "140,141" && x.g.join() === "28" &&
+     !E.knownLayout({ pcount: 120, pe0: 112, gcount: 27 }) && !E.knownLayout({ pcount: 148, pe0: 140, gcount: 26 }),
+     "Sound: a newer firmware keeps the layout, its new values at the end; an unknown older one: the plain list");
+}
+
 /* ------------------------------------------------------ editor protocol v3: tracks --- */
 async function editorTracks() {
   const C = E.CMD;
@@ -1621,12 +1728,58 @@ async function editorFm6() {
   ok(g.rc === 2 && p.rc === 1, "FM6: a user preset of another engine: GET rc 2, PUT rc 1");
   p = E.parse[C.FM6_PUT](await rq([C.FM6_PUT, [0, 9, 1, 2, 3]]));
   ok(p.rc === 1, "FM6: a short record or a fifth track: rc 1");
+  await bankImport(rq, info, F6);
   link.close(); m.stop();
   const old = E.makeMockDevice({ auto: false, noFm6: true });
   const l2 = new E.Link((d) => [...old.access.outputs.values()][0].send(d));
   [...old.access.inputs.values()][0].onmidimessage = (ev) => l2.receive(ev.data);
   ok(E.parse[C.INFO](await l2.request(E.req.info())).fm6 === null, "FM6: firmware without it: no tag (the tab shows a hint)");
   l2.close(); old.stop();
+}
+
+/* (2.8, #185) Import bank: a file of Export bank back into its own slots, FM6 patches too; slots empty in it erased,
+   a slot whose engine this device hasn't left as it is. The mock has user presets in 0..2 and FM6 ones in 20 and 21 */
+async function bankImport(rq, info, F6) {
+  const C = E.CMD, ctx = { engines: info.engines };
+  const exported = async () => {                     /* what the bkexport button writes */
+    const out = [];
+    for (const x of (await E.bank.list(rq)).slots)
+      if (x.used) { const u = await E.bank.get(rq, info, x.slot); out.push({ ...u, engineName: info.engines[u.engine], slot: x.slot }); }
+    return out;
+  };
+  const before = await exported();
+  const file = JSON.parse(JSON.stringify(E.libraryFile("bank", before, ctx)));
+  const fm6Was = (await E.bank.get(rq, info, 20)).fm6;
+  /* the device changes after the export: a slot overwritten, an FM6 patch changed, one erased, an empty one filled */
+  const mine = await E.bank.get(rq, info, 1);
+  await E.bank.put(rq, 1, { ...mine, name: "CHANGED", p: mine.p.map((v, i) => (i === 1 ? 99 : v)) }, info);
+  await rq(E.req.fm6Put(3, 20, F6.FACTORY_PK[0]));
+  await E.bank.erase(rq, 21);
+  await E.bank.put(rq, 7, { ...mine, name: "NEW ONE" }, info);
+  await E.bank.put(rq, 9, { ...mine, name: "KEEP NINE" }, info);
+  /* the file also names slot 9 with an engine this device hasn't */
+  const withAlien = { ...file, patches: [...file.patches, { ...file.patches[0], engineName: "NOPE", slot: 9 }] };
+  const plan = E.bankPlan(withAlien, E.readLibraryFile(withAlien, ctx).patches, (await E.bank.list(rq)).slots, () => true, (x) => x);
+  ok(plan && plan.entries.length === before.length && js(plan.erase) === "[7]" && js(plan.skip) === "[9]"
+    && plan.entries.every((x, i) => x.slot === before[i].slot), "import bank: the plan (every exported slot, 7 erased, 9 skipped)");
+  const r = await E.bank.restore(rq, info, plan);
+  const after = await exported();
+  const same = (a, b) => a.slot === b.slot && a.name === b.name && a.engine === b.engine && eq(a.p, b.p) && js(a.pattern) === js(b.pattern)
+    && js(a.grid) === js(b.grid) && js(a.fm6 ?? null) === js(b.fm6 ?? null);
+  const nine = after.find((x) => x.slot === 9);
+  ok(r.rc === 0 && r.written === before.length && r.erased === 1 && after.length === before.length + 1 && nine && nine.name === "KEEP NINE"
+    && before.every((b) => same(b, after.find((x) => x.slot === b.slot))),
+    "import bank: every slot as exported, the empty one erased, the alien one kept");
+  const g20 = E.parse[C.FM6_GET](await rq(E.req.fm6Get(3, 20))), g21 = E.parse[C.FM6_GET](await rq(E.req.fm6Get(3, 21)));
+  ok(fm6Was && !g20.rc && eq(g20.packed, fm6Was) && !g21.rc && before.some((b) => b.slot === 21 && eq(b.fm6, g21.packed)),
+    "import bank: FM6 presets get their own patches back (an erased one too)");
+  ok(E.bankPlan({ ...file, kind: "library" }, [], [], () => true, (x) => x) === null
+    && E.bankPlan({ ...file, patches: file.patches.map(({ slot, ...x }) => x) }, [], [], () => true, (x) => x) === null,
+    "import bank: a library file, or a bank file without slot numbers: refused");
+  const twice = E.bankPlan(file, [{ slot: 4, n: 1 }, { slot: 4, n: 2 }, { slot: 40, n: 3 }], Array.from({ length: 32 }, (_, i) => ({ slot: i, used: false })),
+    () => true, (x) => x);
+  ok(twice.entries.length === 1 && twice.entries[0].pt.n === 2, "import bank: a slot named twice: the last; a slot past the bank: none");
+  await E.bank.erase(rq, 9);
 }
 
 /* the variants real 6-operator voice files have (parseSysex), every one built here byte by byte */
@@ -2222,6 +2375,138 @@ async function updater() {
 
 await editorMock();
 await editorSamplePresets();
+/* (2.8, #170) the Screen tab in the background, from the page's own keepAlive, scrBackground, scrRecord, scrPump and
+   scrWake on a virtual clock: a fake link (answered 5 ms later, free again after 300 ms if the unit is stalled), a fake
+   copy, and a fake unit as editor.c has it (each main-loop pass first ends WATCH, and the cast, when it took no request
+   for 3 s). A hidden page's timers come at whole seconds, or whole minutes (Chrome after 5 minutes hidden); MIDI's
+   records come every 15 ms, unslowed. The logic only: not Chrome, Web MIDI or a unit. */
+function grab(head) {                              /* a top-level function or one-line const of the page, whole */
+  const a = html.indexOf(head);
+  if (a < 0) throw new Error("not found: " + head);
+  if (head.startsWith("const ")) return html.slice(a, html.indexOf("\n", a));
+  for (let i = html.indexOf("{", a), depth = 0; i < html.length; i++)
+    if (html[i] === "{") depth++;
+    else if (html[i] === "}" && --depth === 0) return html.slice(a, i + 1);
+  throw new Error("unbalanced: " + head);
+}
+/* (2.8, #171) the high-res picture's size on a slower computer, from the page's own scrDrawHi and scrPump: a fake
+   copy whose cf_run costs k ms x s squared of a virtual clock (the LFO page, the worst: about 0.075 on a fast laptop's
+   core, 19 ms a pump at x16), a frame and a pump each 16 ms. At most x8; one size down while the copy takes over 6 ms
+   of its 16 on average; a new copy (Start) at x8 again */
+function castPicture() {
+  const code = ["const SCR_HI_MAX = ", "const scrHi = ", "function scrDrawHi(c)", "function scrPump()"].map(grab).join("\n");
+  const run = (k, cssW, secs) => {
+    let now = 0, s = 0;
+    const copy = { memory: { buffer: new ArrayBuffer(64) }, cf_buf: () => 0, cf_push: (n) => n, cf_stat: (i) => (i === 0 ? 1 : 0),
+      cf_run: () => { now += k * s * s; }, web_hi_scale: (x) => (s = x), web_hi_dirty: () => 0, web_hi_screen: () => 0 };
+    const cv = { width: 240, height: 240, classList: { add() {} }, getBoundingClientRect: () => ({ width: cssW }) };
+    const ctx = vm.createContext({ Date: { now: () => now }, performance: { now: () => now }, document: { hidden: false },
+      tab: "screen", window: { devicePixelRatio: 1 }, $: () => cv, scrCtx: { putImageData() {} }, Int32Array, Math, Object,
+      scr: { state: "on", copy, queue: [], recAt: 0, quiet: 0, sayAt: 0, pumpAt: 0 }, t: (x) => x, scrSay() {}, scrStop() {} });
+    vm.runInContext(code + "\nthis.scrPump = scrPump; this.scrDrawHi = scrDrawHi; this.scrHi = scrHi;", ctx);
+    const seen = [];
+    for (let next = 16; now < secs * 1000; next += 16, now = Math.max(now, next)) {
+      ctx.scr.recAt = now;                          /* (records arriving) */
+      ctx.scrDrawHi(copy);
+      ctx.scrPump();
+      seen.push(s);
+    }
+    const end = s, copy2 = { ...copy };             /* Start again: a new copy */
+    ctx.scrDrawHi(copy2);
+    return { s: end, low: Math.min(...seen), high: Math.max(...seen),
+      again: ctx.scrHi.max === 8 && s === Math.min(8, Math.ceil(cssW / 240 - 0.02)) };
+  };
+  const fast = run(0.075, 3840, 20), slow = run(0.3, 3840, 20), window = run(0.075, 960, 20);
+  ok(fast.high === 8 && fast.low === 8 && fast.again, "cast: (2.8, #171) x16 asked for: x8 at most (a fast computer stays there)");
+  ok(slow.high === 8 && slow.s === 4 && slow.low === 4 && slow.again,
+    "cast: (2.8, #171) 4x slower: one size down at a time to x4, where it fits 6 ms; Start: x8 again");
+  ok(window.high === 4 && window.low === 4, "cast: (2.8, #171) a window asking x4 gets x4");
+}
+function castBackground() {
+  const code = ["async function keepAlive()", "const scrLive = ", "function scrBackground()", "function scrRecord(a)",
+    "function scrPump()"].map(grab).join("\n");
+  const run = ({ hidden, align, recUntil, end }) => {
+    let now = 0;
+    const log = { sent: [], stop: null, castEnd: null };
+    const unit = { lastTaken: 0, pending: false, cast: true };
+    const link = {
+      lastSent: 0, cur: null,
+      get idle() { return !this.cur; },
+      request(r, opt = {}) {
+        if (this.cur) return this.cur.p;
+        this.lastSent = now;
+        log.sent.push(now);
+        unit.pending = true;
+        let res;
+        const p = new Promise((a) => { res = a; });
+        this.cur = { p, res, at: now + 5, timeout: now + (opt.timeout || 300) };
+        return p;
+      },
+    };
+    const copy = { memory: { buffer: new ArrayBuffer(4096) }, cf_buf: () => 0, cf_push: (n) => n, cf_run: () => 0,
+      cf_stat: (k) => (k === 0 ? 1 : 0) };
+    const ctx = vm.createContext({
+      Date: { now: () => now }, performance: { now: () => now }, document: { hidden },
+      dev: { watch: true, dump: {}, info: { skiff: 0 }, link },
+      req: { ping: () => [25, []], transport: () => [60, []] }, t: (k) => k, scrSay: () => {}, tab: "screen",
+      scrStop: (msg) => { log.stop = { at: now, msg }; ctx.scr.state = "idle"; },
+      scr: { state: "on", copy, queue: [], seq: -1, lost: 0, sayAt: 0, recAt: 0, pumpAt: 0, quiet: 0 },
+      scrHi: { copy: null, s: 0, img: null }, startWatch: async () => 1, sessionRequest: async () => [],
+      assertSession: () => {}, maybeReload: () => {}, renderLive: () => {}, readSong: async () => {},
+      renderTransport: () => {}, parse: {}, CMD: {}, rewatch: false, needReload: false, Uint32Array, Math, Promise,
+    });
+    vm.runInContext(code + "\nthis.keepAlive = keepAlive; this.scrRecord = scrRecord; this.scrPump = scrPump;", ctx);
+    const rec = new Array(21).fill(0), due = (t, period) => (align ? Math.ceil((t + 1) / align) * align : t + period);
+    let seq = 0, nextRec = 0, nextKeep = 1000, nextPump = 16;
+    for (; now <= end && !log.stop; now++) {
+      if (unit.cast && now - unit.lastTaken > 3000) { unit.cast = false; log.castEnd = now; }
+      if (unit.pending) { unit.pending = false; unit.lastTaken = now; }
+      if (link.cur && now >= link.cur.at) { const c = link.cur; link.cur = null; c.res([0]); }
+      if (unit.cast && now < recUntil && now >= nextRec) { rec[0] = seq++ & 63; ctx.scrRecord(rec); nextRec = now + 15; }
+      if (now >= nextKeep) { ctx.keepAlive(); nextKeep = due(now, 1000); }
+      if (now >= nextPump) { ctx.scrPump(); nextPump = due(now, 16); }
+    }
+    log.maxGap = Math.max(...log.sent.map((t, i) => (i ? t - log.sent[i - 1] : 0)));
+    return log;
+  };
+  const follows = (l) => !l.stop && l.castEnd === null && l.maxGap < 1000;
+  const quietBy = (l, a, b) => l.stop && l.stop.msg === "scrQuiet" && l.stop.at >= a && l.stop.at <= b;
+  ok(follows(run({ hidden: true, align: 1000, recUntil: 6e5, end: 6e5 })) &&
+     follows(run({ hidden: true, align: 60000, recUntil: 6e5, end: 6e5 })),
+    "cast: (#170) hidden 10 min, timers 1/s or 1/min: a request each 0.7 s, the cast goes on");
+  ok(quietBy(run({ hidden: false, align: 0, recUntil: 60000, end: 3e5 }), 65000, 67500) &&
+     quietBy(run({ hidden: true, align: 1000, recUntil: 60000, end: 3e5 }), 65000, 68000) &&
+     quietBy(run({ hidden: true, align: 60000, recUntil: 60000, end: 3e5 }), 65000, 181000),
+    "cast: (#170) records stop at 60 s: scrQuiet at 66 s seen, 67 s hidden, the next minute at 1/min");
+  /* scrWake: one wake lock while the cast is on and the page in front; asked again once the browser let it go */
+  const made = [];
+  const lock = () => ({ released: false, release() { this.released = true; return Promise.resolve(); } });
+  const w = vm.createContext({ document: { hidden: false }, scr: { state: "on", wake: null },
+    navigator: { wakeLock: { request: async () => { made.push(lock()); return made.at(-1); } } } });
+  vm.runInContext(grab("async function scrWake()") + "\nthis.scrWake = scrWake;", w);
+  return (async () => {
+    await w.scrWake();
+    let good = made.length === 1 && w.scr.wake === made[0];
+    await w.scrWake();
+    good &&= made.length === 1;                     /* held: not asked again */
+    made[0].released = true;                        /* the page hidden: the browser let it go */
+    w.document.hidden = true;
+    await w.scrWake();
+    good &&= made.length === 1;                     /* (hidden: not asked) */
+    w.document.hidden = false;
+    await w.scrWake();
+    good &&= made.length === 2 && w.scr.wake === made[1];   /* back in front: asked again */
+    made[1].released = true;
+    await Promise.all([w.scrWake(), w.scrWake()]);  /* two at once: the first kept, the second let go */
+    good &&= made.length === 4 && w.scr.wake === made[2] && !made[2].released && made[3].released;
+    w.scr.wake = null;
+    w.scr.state = "idle";
+    await w.scrWake();
+    good &&= made.length === 4;                     /* stopped: not asked */
+    ok(good, "cast: (2.8) the wake lock: at Start, again on return, one at a time, none hidden or stopped");
+  })();
+}
+
 mockTables();
 await editorLibrarian();
 await editorGrid();
@@ -2237,6 +2522,7 @@ await editorLight();
 await editorLive();
 await preferenceReplies();
 await editorTracks();
+await soundLayout();
 await editorMixer();
 await editorTrackParam();
 await editorSong();
@@ -2250,5 +2536,7 @@ learnPage();
 samplesMatch();
 await packages();
 await updater();
+await castBackground();
+castPicture();
 console.log(failed ? `WEB TESTS FAILED (${failed})` : "web tests passed");
 process.exit(failed ? 1 : 0);

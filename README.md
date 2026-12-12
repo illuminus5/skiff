@@ -14,7 +14,15 @@ synths and drums, patterns and songs, live performance, and a screen that shows 
   <img src="https://img.shields.io/badge/hardware-M--VAVE%20FM--1%20%7C%20SMK--37%20Pro-555" alt="Hardware: M-VAVE FM-1 | SMK-37 Pro">
 </p>
 
-<p align="center"><b>New in 2.7.2:</b> start-up in about a second again (since 2.6 it waited 10 seconds on the SKIFF picture) ·
+<p align="center"><b>New in 2.8:</b> choose a track's engine and sound from MIDI with Bank Select and Program Change,
+and MENU › MIDI › PROGRAM CHANGE to switch that off; the editor's Import bank to device, which puts an exported bank
+back into its own slots; fixes: user samples' LEVEL, REVERB and DELAY kept without leaving the SAMPLES page, the editor
+saying whether your changes are saved on the unit yet, a message when a DRUM-X preset changes a kit another track
+plays, M-VAVE's own screen setup for the newer FM-1s' washed-out or blank screens, NOISE's PINK and BROWN without
+clicks; the SMK-37's button names as printed on it; the Screen tab sharp at any size and still following in the
+background, and the Sound tab's groups back ·
+<a href="https://github.com/illuminus5/skiff/releases/tag/v2.8">the release notes</a><br>
+<b>New in 2.7.2:</b> start-up in about a second again (since 2.6 it waited 10 seconds on the SKIFF picture) ·
 <a href="https://github.com/illuminus5/skiff/releases/tag/v2.7.2">the release notes</a><br>
 <b>New in 2.7.1:</b> fixes: the screen that stayed dark after SCREEN OFF, a crash on a user drum kit
 after SLICE, SCALE LEDS you can see, the way back to V15, 2 CORES at 320 MHz for the units that crashed at 360; the
@@ -98,12 +106,12 @@ version it had before Skiff), saving a complete backup of your music first. Goin
 instead? Take a backup in the Skiff Editor first: on the way to V15, if M-UPGRADE stops near the end, the FM-1 stays
 on Skiff without its patterns (#156).
 
-**With Python 3:** download `skiff-2.7.2.fwsc` from the [latest release](https://github.com/illuminus5/skiff/releases/latest)
+**With Python 3:** download `skiff-2.8.fwsc` from the [latest release](https://github.com/illuminus5/skiff/releases/latest)
 and, with this repository's `tools/` folder,
 
 ```
 pip install mido python-rtmidi
-python tools/fm1_install.py skiff-2.7.2.fwsc
+python tools/fm1_install.py skiff-2.8.fwsc
 ```
 
 It takes about two minutes and the FM-1 restarts on Skiff.
@@ -121,7 +129,7 @@ M-Flasher put its m-bootloader on the FM-1, the start-up part is neither V15's n
 official file with FAILED -5 on the FM-1's screen, M-VAVE's updater too (nothing is written): put the stock
 bootloader back with M-Flasher first (#156).
 
-**On the SMK-37 Pro:** the same installer finds the keyboard and picks its build (`skiff-2.7.2-smk37.fwsc` for
+**On the SMK-37 Pro:** the same installer finds the keyboard and picks its build (`skiff-2.8-smk37.fwsc` for
 Python). Two steps come first: M-VAVE's firmware V016 on the keyboard, and a backup of its flash, which holds the
 keyboard's own key calibration. [SMK37.md](SMK37.md#install) has both, the way back and what to do if it does not
 start.
@@ -342,7 +350,10 @@ scenes, the pattern pool; an Akai APC mini mk2 plugged into the computer launche
 the projects and their names, the DRUM-X kit and the MENU settings, with PLAY, STOP and REC
 at the top. It looks like the unit and follows its THEME, and sets THEME › CUSTOM's colours (Settings › Device
 display). It also keeps a library of sounds on the computer, imports
-FM6 patches from `.syx` files and saves complete backups. Its Samples tab fills the user sample slots from WAV files
+FM6 patches from `.syx` files and saves complete backups. (2.8, #185) Its Export bank writes the unit's 32 user presets
+to a file, and Import bank to device puts such a file back into its own slots, FM6 patches too, erasing the slots that
+were empty in it: after restoring an older backup, it brings your latest presets back in one step. Its Samples tab
+fills the user sample slots from WAV files
 or a recording; (2.0) its Drum kit switch makes a slot a kit for DRUM: a WAV a lane, each with a level, the files'
 levels to each other kept. On 2.0 its Restore converts a backup of before (Skiff 1.x,
 Felucca) first, and lists what it converted. (2.6) Its Screen tab shows the FM-1's screen as large as the window
@@ -812,9 +823,12 @@ every setting back as a new unit has it. The web editor's Settings tab reads and
   USB audio input
 - **RESTORE LAST:** ON (default) or OFF. ON, the FM-1 starts with the music you left (the header says
   RESTORED), kept in an autosave apart from the four projects; it is written when the music changed, the
-  transport is stopped and nothing has been touched for 2 s, at most once every 20 s (2.0; 1.x: 10 s, once a minute,
-  for the flash's sake), and within a second of a save (SAVE › USER or PROJECT) or a project load. Switch off a few
-  seconds after your last change, or right after a save. OFF starts with the power-on sounds
+  transport is stopped, nothing is sounding (release tails too) and nothing has been touched for 2 s, at most once every
+  20 s (2.0; 1.x: 10 s, once a minute, for the flash's sake), and within a second of a save (SAVE › USER or PROJECT) or
+  a project load. Nothing is written while the music plays. So before you switch off, press STOP and wait about 20
+  seconds (longer if your sounds ring on after STOP), or save the project (SAVE › PROJECT, or Save in the editor's
+  Projects tab), which is written at once. (2.8) The editor's top bar says Saved on the device or Not saved yet.
+  OFF starts with the power-on sounds
 - **HARDWARE CALIBRATION** and **ABOUT** (the version, the credits and a QR code to this repository)
 </details>
 
@@ -860,7 +874,9 @@ numbers from 1), the aliases skipped; past the last one nothing changes. A Bank 
 once the Program Change that may follow has had 20 ms to arrive, and a Program Change without a Bank keeps the 1.3
 rule (the current engine's *n*th preset). T5 and T6 ignore PHYS and GRAIN. The bank belongs to the MIDI channel, as
 bend does: a channel no track hears drops it, and power-on has none. In Wysiwyl, set the synth's port to **Felucca**
-and its channel to the track's channel (T1–T6 are channels 1–6 by default).
+and its channel to the track's channel (T1–T6 are channels 1–6 by default). Bank A is CC0 = 0, B is 1, and so on to
+P = 15. (2.8) A host that sends Bank 0 with its Program Changes, as many DAWs and General MIDI files do, now switches
+the track to ANALOG; MENU › MIDI › PROGRAM CHANGE OFF ignores Bank Select and Program Change on every track.
 
 | Bank | Engine | Bank | Engine |
 |---|---|---|---|
@@ -873,8 +889,8 @@ and its channel to the track's channel (T1–T6 are channels 1–6 by default).
 | G | TRIO | O | — |
 | H | WHEEL | P | user presets 1–32 |
 
-(The default build: `FELUCCA_FM4=1` puts DIGITAL after FM6 and moves the letters after it by one; a build with
-`FELUCCA_SLICE=0` has no SLICE row.)
+(The table is the default build's. A build with `FELUCCA_FM4=1` puts DIGITAL after FM6 and moves the letters after it
+on by one; one with `FELUCCA_SLICE=0` has no SLICE, and the letters after it move back by one.)
 
 **REMOTE** (its channel only; 64 and up: held down, below: let go):
 
@@ -969,7 +985,7 @@ On the SMK-37: [SMK37.md](SMK37.md#if-it-does-not-start).
 **The screen says UPDATE MODE, or stays black while a computer sees a USB MIDI device named "Felucca
 Update":** an install was cut off, and the FM-1 waits in Skiff's update loader at every power-on. Nothing is
 lost. Connect it by USB and run the [Skiff installer](https://illuminus5.github.io/skiff/webapp/installer/) again
-(or `python tools/fm1_install.py skiff-2.7.2.fwsc`): it finishes the install. If the installer can't find it, plug
+(or `python tools/fm1_install.py skiff-2.8.fwsc`): it finishes the install. If the installer can't find it, plug
 the FM-1 straight into the computer: a USB hub or USB-sharing software can lose it when it switches to update mode.
 M-VAVE's own updater does not see the FM-1 in this state. (Since 1.3.2 the loader says UPDATE MODE on the screen;
 one an older Skiff left there keeps it black.)

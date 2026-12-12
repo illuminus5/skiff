@@ -948,12 +948,15 @@ tag answers neither command. A request of the wrong length, an op it doesn't kno
 
 | cmd | Request args | Reply args |
 | --- | --- | --- |
-| 76 TRANSPORT | none (the state), or op: 1 PLAY (nothing while playing), 2 STOP, 3 RESTART (from the top; the device's clock only), 4 REC (the selected track armed or not, as the REC button: arming while stopped starts, with the count-in if set) | rc (0), playing 0/1, counting in 0/1, the request the audio has yet to take (0 none, 1 start, 2 stop, 3 restart), the armed tracks (bit per track), the selected track |
+| 76 TRANSPORT | none (the state), or op: 1 PLAY (nothing while playing), 2 STOP, 3 RESTART (from the top; the device's clock only), 4 REC (the selected track armed or not, as the REC button: arming while stopped starts, with the count-in if set) | rc (0), playing 0/1, counting in 0/1, the request the audio has yet to take (0 none, 1 start, 2 stop, 3 restart), the armed tracks (bit per track), the selected track, (2.8, #186) saved: 0 what power-on brings back is the music as it is, 1 a change not written yet, 2 RESTORE LAST OFF (none comes back); firmware before 2.8 ends before it |
 | 77 PROJ_NAME | none (the names), or op (1 SAVE AS, 2 RENAME), slot 0..3, name (0..12 bytes 32..126, its 0 optional; stored upper case) | op, rc (0 done, 1 refused: the transport won't stop, the patterns are full, RENAME of an empty slot; 2 failed), the music's slot (0..3, 127 none: not loaded or saved since power on), changed since then 0/1, its name, then for each slot: used 0/1, its name |
 
 TRANSPORT's reply is sent at once, before the audio takes the request: read `playing` with the pending request (a
 PLAY shows 1 there until the next block). The device pushes nothing when its transport changes; the editor asks for
-the state as its keep-alive (instead of PING). SAVE AS and RENAME write flash: as the editor's other saves they stop
+the state as its keep-alive (instead of PING), and shows the saved byte in its top bar (Saved on the device, Not saved
+yet, RESTORE LAST is OFF): the autosave (project.c) writes only with the transport stopped, nothing sounding and 2 s
+untouched, at most every 20 s, so a change made while playing stays unsaved until after STOP.
+SAVE AS and RENAME write flash: as the editor's other saves they stop
 the transport first (the device's own SAVE refuses while playing). SAVE AS is the device's SAVE with a name (the
 music's name after it); RENAME changes a stored project's name only (the music's too, when it is that slot's).
 
@@ -1220,9 +1223,10 @@ pixels: the cast's frame check is made on it. On a computer the canvas is severa
 (built with `-DFELUCCA_HIRES=1`, `web/emu/hires.c`) also draws a second picture at a whole multiple of the panel's
 size, from what the drawing code asked for rather than from its pixels: rectangles as they are, lines and curves at
 their width, text and icons from the fonts' outlines (`tools/gen_outlines.py`, `build/gen/ui_outlines.h`) at the
-positions the firmware's layout gives them; the pixel faces of THEME CRYPT and NEON stay pixels. The page asks for
-the multiple its canvas needs on the display it is on (`web_hi_scale(s)`, 1 to 16: the window's size, full screen, the
-display's pixel ratio and the browser's zoom all count), takes the picture from `web_hi_screen()` (240 s x 240 s,
+positions the firmware's layout gives them; the pixel faces of THEME CRYPT and NEON, and (2.8) those themes' icons,
+stay pixels. The page asks for the multiple its canvas needs on the display it is on (`web_hi_scale(s)`, the copy 1 to
+16; the window's size, full screen, the display's pixel ratio and the browser's zoom all count; (2.8) the page asks
+for 8 at most, and one less each time the copy takes more than 6 ms of its 16 ms pump on average), takes the picture from `web_hi_screen()` (240 s x 240 s,
 RGBA) and what changed in it from `web_hi_dirty()`. The copy keeps what is on the screen as drawing commands, so a
 new multiple draws the whole screen again without the unit sending anything. A copy without these exports is shown
 as before, its 240 x 240 frame enlarged (`web/emu/hires_test.mjs` checks the picture against the frame).

@@ -634,6 +634,38 @@ static int bank_select_test(void)
     ok = trk[4].eng_req % NENGINES == e_trio && trk[4].preset == shown_preset(e_trio, 1);
     song.g[G_ROUTE] = 0;
     bad += check("BANK SELECT: MIDI IN SEL, any channel's Bank + Program plays the selected track", ok);
+
+    /* (2.8) one undo: SAVE held puts back the engine and the sound a Bank + Program loaded (TEST-2.8 test 7) */
+    midi_test_reset();
+    song.g[G_ROUTE] = 0;
+    undo_clear();
+    {
+        uint32_t e_fm6 = engine_named("FM6");
+        track_t before = trk[0];
+        ok = before.eng_req % NENGINES != e_fm6;
+        midi_event(0xB0u, 0, 0, bank_of(e_fm6));
+        midi_event(0xB0u, 0, 32, 0);
+        midi_event(0xC0u, 0, 2, 0);
+        frame();
+        ok &= trk[0].eng_req % NENGINES == e_fm6 && trk[0].preset == shown_preset(e_fm6, 2) &&
+              str_eq(ENGINES[e_fm6]->presets[trk[0].preset].name, "FM BASS");
+        undo_step(0);
+        ok &= trk[0].eng_req == before.eng_req && trk[0].preset == before.preset &&
+              !memcmp(trk[0].p, before.p, sizeof before.p);
+        bad += check("BANK SELECT: FM6 FM BASS from Bank B + Program 3; one undo puts the old engine and sound back", ok);
+
+        /* a CC32 other than 0: no bank, so the Program Change keeps the 1.3 rule (README: CC32 must be 0) */
+        midi_test_reset();
+        song.g[G_ROUTE] = 0;
+        e = trk[0].eng_req;
+        midi_event(0xB0u, 0, 0, bank_of(e_fm6));
+        midi_event(0xB0u, 0, 32, 1);
+        midi_event(0xC0u, 0, 2, 0);
+        frame();
+        frame();
+        ok = e % NENGINES != e_fm6 && trk[0].eng_req == e && trk[0].preset == shown_preset(e % NENGINES, 2);
+        bad += check("BANK SELECT: CC32 not 0 drops the bank; the Program Change picks from the track's own engine", ok);
+    }
     return bad;
 }
 int main(void)

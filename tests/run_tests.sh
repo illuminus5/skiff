@@ -66,6 +66,10 @@
 #                   the track's would be, 127 at most in all, none while muted), kept with the slot (slice_store.c: for
 #                   its header only, with SLICE's record, torn or junk ignored), a slot of before as uploaded; (#35) a
 #                   slot as DRUM's KIT; (#160) KIT turned to it while a synthesized kit's hits ring, after SLICE played.
+# SMX PATH (tests/smx_path_test.c, 2.8, #163): the same values the whole way: EDIT > SAMPLES' knobs (presses and
+#                   turns through ui_input) or the editor's SysEx, the main loop's store, a 1 MiB NOR, a power cycle.
+#                   Kept once the page is left or after 10 s on it without panel input, never while playing; a slot
+#                   too long for its record says TOO LONG TO SAVE once, and only when it is the slot changed.
 # INPUT (tests/input_test.c): the key / button debounce of hal/fm1_input.h against the TIMER5 scan and bouncing
 #                   contacts: a press within 2 scans (<= 2.3 ms), one note per bouncy press, no early or hanging
 #                   release, stray samples ignored, fast repeats, the encoders' detents; the LED scan: lit LEDs every
@@ -469,6 +473,8 @@ EOF
             build/slice_demo/loop build/slice_demo
         $CC -O2 -w -Ibuild/gen -Ifirmware/src -o "$OUT/smpmix_test" tests/smpmix_test.c -lm
         run "(#21) a user slot's sounds: LEVEL, REV, DLY, their store with the slot, old slots as uploaded; (#35) a slot as DRUM's KIT; (#160) KIT to it after SLICE, hits ringing" "$OUT/smpmix_test"
+        $CC -w -Ibuild/gen -Ifirmware/src -o "$OUT/smx_path_test" tests/smx_path_test.c -lm
+        run "(#163) SAMPLES' values from the knobs and the editor to the flash and back after a power cycle: the page left or 10 s idle, never while playing; TOO LONG once, only the slot changed" "$OUT/smx_path_test"
     else
         echo "== SLICE: build/ was made with FELUCCA_SLICE=0 (no BREAK); run ./build.sh without it first"
         fail=1

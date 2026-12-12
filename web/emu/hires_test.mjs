@@ -151,11 +151,17 @@ for (const s of [1, 2, 3, 5, 9]) {
   const d = await device(4);
   d.render(1800);
   const first = d.frame();
-  let themes = 0, worstT = 0, farT = 0, exact = 0;
+  let themes = 0, worstT = 0, farT = 0, exact = 0, pxThemes = 0, pxIcons = 0, pxMean = 0, icons = 0;
   for (; themes < 16; themes++) {
     d.hold(B.HOME, 900); d.letGo();                 // MENU, THEME under the cursor
+    const g0 = d.ex.web_hi_stat(6), i0 = d.ex.web_hi_stat(7);
     d.tap(B.OCTUP);
-    const r0 = compare(d.frame(), d.picture(), 4);
+    const r0 = compare(d.frame(), d.picture(), 4), di = d.ex.web_hi_stat(7) - i0;
+    if (d.ex.web_hi_stat(6) === g0) {               // (2.8) no glyph from outlines: a pixel face's THEME (CRYPT, NEON):
+      pxThemes++;                                   // its icons as the unit draws them, its pixels, none from outlines
+      pxIcons += di;
+      pxMean = Math.max(pxMean, r0.mean);
+    } else icons += di;
     save(`theme${themes + 1}_menu`, d.frame(), d.picture(), 4);
     d.tap(B.HOME);
     d.tap(B.LFO);
@@ -170,6 +176,8 @@ for (const s of [1, 2, 3, 5, 9]) {
   }
   check(`${themes} THEMEs, MENU and LFO: as the frame (mean ${worstT.toFixed(2)} at most, ${(100 * farT).toFixed(1)} % far off); ` +
         `${exact} with pixel faces kept as pixels`, themes >= 2 && themes < 16 && worstT < 5 && farT < 0.04 && exact >= 1);
+  check(`(2.8) CRYPT and NEON's MENU: ${pxIcons} icons from outlines (the others' ${icons}), the unit's pixels ` +
+        `(mean off ${pxMean.toFixed(3)})`, pxThemes === 2 && pxIcons === 0 && icons > 0 && pxMean < 0.05);
 }
 
 // ---- only what changed is reported; nothing when nothing did

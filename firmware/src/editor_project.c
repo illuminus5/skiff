@@ -3,7 +3,9 @@
  * 57 01 caps (bit 0 TRANSPORT, bit 1 PROJ_NAME; bits 2..4 editor_song.c's). Included by editor.c.
  *   TRANSPORT: [op] 1 PLAY (playing: nothing), 2 STOP, 3 RESTART (from the top), 4 REC (the selected track armed or not,
  *     as its button: ui_input.c rec_tap) -> rc, playing, counting in, the request the audio has yet to take (seq.c
- *     transport_req: 1 start, 2 stop, 3 restart), the armed tracks, the selected track. No op: the state.
+ *     transport_req: 1 start, 2 stop, 3 restart), the armed tracks, the selected track, (2.8, #186) saved: 0 the
+ *     music as power-on brings it back is written, 1 not yet, 2 RESTORE LAST OFF (project.c autosave_state). No op:
+ *     the state.
  *   PROJ_NAME: [op 1 SAVE AS / 2 RENAME, slot, name (0..12 of 32..126, upper-cased; its 0 optional)] -> op, rc (0 done,
  *     1 refused: playing, patterns full, an empty slot; 2 failed), the music's slot (127 none), changed since, its
  *     name, then each slot: used, its name. A save or a rename stops the transport first (ed_flash_stop) */
@@ -56,6 +58,7 @@ static int ed_project_handle(uint32_t cmd, const uint8_t *a, uint32_t n)
         ed_b(transport_req);
         ed_b(song.rec & 127u);
         ed_b(song.sel);
+        ed_b(autosave_state());                        /* ((2.8, #186) saved on the FM-1 or not: project.c) */
         return 1;
     }
     if (cmd != ED_PROJ_NAME)

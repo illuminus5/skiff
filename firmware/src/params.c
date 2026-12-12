@@ -623,9 +623,9 @@ static const param_desc_t *page_desc(const page_t *pg, uint32_t slot, int16_t **
                                               PD("REVERB", F_PCT, 0, 127, 0), PD("DELAY", F_PCT, 0, 127, 0)};
         uint32_t k, z = smx_zone(&k);
         *valp = z == 0xFFu ? 0 : slot ? &usr_mix[k][slot - 1u][z] : &smx_sel;
-        smx_save = 7u;                                /* (kept once the page is left: slice_store.c, a slot only when it
-                                                       * changed) */
-        return *valp ? &SMX_D[slot] : 0;
+        return *valp ? &SMX_D[slot] : 0;              /* ((2.8, #163) its slot marked for the flash where a knob
+                                                       * changes it, ui_input.c edit_param: no longer all three slots,
+                                                       * each time the page is drawn) */
     }
     if (id == 0xFFu) {
         *valp = 0;

@@ -1998,6 +1998,15 @@ static void autosave_poll(void)
 #endif
 }
 
+/* (2.8, #186) for the editor (TRANSPORT's 7th byte): 0 what power-on brings back is the music as it is; 1 a change
+ * not written yet (the rules above); 2 RESTORE LAST OFF: power-on brings back none */
+static uint32_t autosave_state(void)
+{
+    if (ui_prefs & PREF_RESTORE_OFF)
+        return 2u;
+    return as.round || keep_waiting() || autosave_sig() != as.saved;
+}
+
 /* power-on, after the defaults (main.c): the autosave becomes the music when `allowed` (no crash, hang or failed boot
  * before) and RESTORE LAST is ON; an autosave that does not load (none, torn, damaged, another format) is ignored.
  * The music now (restored or not) is what is saved: nothing is written until it changes. 1 = restored */

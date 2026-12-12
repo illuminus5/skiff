@@ -326,6 +326,27 @@ static void dc_and_clip(void)
     check(what, vmax < 8 * 2 * VOICE_FS && omax < 32767);
 }
 
+/* (2.8) PINK and BROWN on a held level: the LFSR at its slowest (CLK 0 at C1, a register step every ~1,500
+ * samples) holds the source at +-12000 for thousands of samples. The pink poles' products overflowed int32 there
+ * (b0 * 32690 once b0 passed 65.7k, from about sample 33 of a hold): the pole jumped by 131072 and the output by up to
+ * a quarter of full scale, a click (UBSan, the MPC build's soak, 2026-12-01). Now no step from one sample to the next
+ * is larger than the source's own flips make */
+static void held_level(void)
+{
+    static const int16_t col[2] = {64, 127};
+    uint32_t c, i;
+    char what[160];
+    for (c = 0; c < 2u; c++) {
+        int16_t e[8] = {NZ_LFSR, col[c], 127, 0, 0, 0, 0, 0};
+        double big = 0;
+        voice_render(e, 24, Y, FS);
+        for (i = 1; i < FS; i++)
+            big = fmax(big, fabs(Y[i] - Y[i - 1]));
+        snprintf(what, sizeof what, "a held level (LFSR CLK 0 at C1), COLR %d: largest step %.4f of full scale", col[c], big);
+        check(what, big < 0.25);
+    }
+}
+
 static void determinism(void)
 {
     static int32_t a[FS / 2], b[CTL];
@@ -468,6 +489,7 @@ int main(int argc, char **argv)
     tracking();
     clock_test();
     dc_and_clip();
+    held_level();
     determinism();
     if (!getenv("NOCOST"))
         cost();

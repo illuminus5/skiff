@@ -1607,6 +1607,11 @@ static void edit_param(uint32_t slot, int32_t steps)
     if ((vp == &TSEL->p[P_DKSRC] || vp == &TSEL->p[P_FOLLOW]) && v == (int32_t)(song.sel % NTRK) + 1)
         v = v == d->max ? *vp : v + (steps > 0 ? 1 : -1);   /* (Skiff) DUCK BY, (2.1) FOLLOW: never the track itself */
     *vp = (int16_t)v;
+    if (pg->graph == GR_SMIX && slot) {               /* ((#21) a sound's LEVEL REVERB DELAY; (2.8, #163) its slot, */
+        uint32_t k;                                   /* to flash once stopped and the page left or idle: slice_store.c */
+        (void)smx_zone(&k);
+        smx_save |= (uint8_t)(1u << k);
+    }
     if (vp >= TSEL->p && vp < TSEL->p + P_COUNT) {     /* ((2.5) a track's own: FX > DELAY's SEND, not its TIME) */
         motion_capture(TSEL, (uint32_t)(vp - TSEL->p), *vp);
         ml_knob(TSEL, (uint32_t)(vp - TSEL->p));        /* ((1.3) MIDI LEARN: picked) */

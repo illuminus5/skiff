@@ -869,6 +869,15 @@ static int test_shift(void)
         kc_words(b, sizeof b, "[SEL] SET", 0);
         ok &= str_eq(b, "SCALE SET");
         bad += check("SMK texts with a [TAG] say the printed name: HOLD BT: UNDO, GLOBE + K2: TEMPO, BT > PATTERNS, SEQ REC: WRITE STEPS", ok);
+        ui_way("PATTERNS FULL", WAY_PATTERNS);      /* (2.8) the way out as stored: whole (was BT > PATTERNS: CLEA) */
+        ok = str_eq(ui.msg2, "BT > PATTERNS: CLEAR");
+        ui_way("BPM LOCKED", "[GLO] + [SELECT]: TEMPO");
+        ok &= str_eq(ui.msg2, "GLOBE + K2: TEMPO");
+        ui_way("T2 PLAYS THIS KIT TOO", "HOLD [SAVE]: UNDO");
+        ok &= str_eq(ui.msg2, "HOLD BT: UNDO");
+        ui.msg_t = 0; ui.msg2[0] = 0;
+        bad += check("(2.8, #165) SMK ways out whole on the header's second line: BT > PATTERNS: CLEAR, GLOBE + K2: "
+                     "TEMPO, HOLD BT: UNDO", ok);
     }
     fm1_in.buttons |= 1u << panel.btn[B_SAVE];
     host_pressed |= 1u << panel.btn[B_SAVE];

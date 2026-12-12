@@ -650,7 +650,12 @@ static uint32_t smx_zone(uint32_t *k)
     *k = s;
     return (uint32_t)smx_sel - 1u;
 }
-static int smx_page_on(void) { return !ui.home && cur_page()->graph == GR_SMIX; }   /* (slice_store.c: saved once left) */
+#define SET_LATER_MS 10000u                           /* (settings_later's rule, and the SAMPLES page's) */
+static int smx_page_on(void)                          /* (slice_store.c: saved once left; (2.8, #163) or after
+                                                       * SET_LATER_MS without panel input on it, as settings are) */
+{
+    return !ui.home && cur_page()->graph == GR_SMIX && fm1_ms - scrn.idle < SET_LATER_MS;
+}
 
 static int page_visible(uint32_t i)
 {
@@ -800,11 +805,13 @@ static void ui_message(const char *s) { ui_say(s, ""); }
 #define MIDI_MARK_MS 400u
 static uint32_t midi_at[NTRK] __attribute__((section(".pool")));
 static int midi_mark(uint32_t k) { return midi_at[k % NTRK] && (fm1_ms | 1u) - midi_at[k % NTRK] < MIDI_MARK_MS; }
-/* (Skiff U4, the review's F3) a refusal and, after it, the way out: the header's second message (ui.msg2) */
+/* (Skiff U4, the review's F3) a refusal and, after it, the way out: the header's second message (ui.msg2). (2.8,
+ * #165) its "[TAG]"s stored as the board's words (gfx.c kc_words, as the header draws them): "[SAVE] > PATTERNS:
+ * CLEAR" is one more than msg2 holds, its words are not */
 static void ui_way(const char *s, const char *way)
 {
     ui_say(s, "");
-    str_cpy(ui.msg2, way, sizeof ui.msg2);
+    kc_words(ui.msg2, sizeof ui.msg2, way, 1);
 }
 #define WAY_PATTERNS "[SAVE] > PATTERNS: CLEAR"          /* PATTERNS FULL: free a number */
 #define WAY_MOTION "AUTOMATION: DELETE ONE"           /* AUTOMATION FULL: free a record */
@@ -2091,8 +2098,17 @@ static void apply_preset_to(track_t *t, uint32_t pi)
     pi = preset_orig(e, pi % e->npresets);
     t->preset = (uint8_t)pi;
     preset_fill(t->p, e, pi);
-    if (kit)                                          /* ((Skiff phase 9) DRUM-X: the preset's kit, the project's: */
-        memcpy(dx_kit, DX_KITS[kit - 1u], sizeof dx_kit);   /* one undo copy holds it, as INIT's: sound_init) */
+    if (kit) {                                        /* ((Skiff phase 9) DRUM-X: the preset's kit, the project's: */
+        uint32_t k;                                   /* one undo copy holds it, as INIT's: sound_init) */
+        memcpy(dx_kit, DX_KITS[kit - 1u], sizeof dx_kit);
+        for (k = 0; k < NTRK; k++)                    /* (2.8, #172) another DRUM-X track plays that one kit too: */
+            if (&trk[k] != t && trk[k].eng_req % NENGINES == ENGI_DRUMX) {   /* said, and the way back */
+                char m[] = "T1 PLAYS THIS KIT TOO";
+                m[1] = (char)('1' + k);
+                ui_way(m, "HOLD [SAVE]: UNDO");
+                break;
+            }
+    }
     fm6_track_loaded(t);                              /* FM6: the preset's patch (its SLOT) */
     load_end(t);
 }
@@ -2280,8 +2296,7 @@ static int preset_favorite(void)
  * written later, as MENU's are when it closes: a write erases a flash sector with the interrupts off (~40 ms), which
  * stops the LED scan (a flash of the whole panel) and the audio. Written once the view it was made in is left
  * (another page, HOME, a layer shown or let go, the MENU) or after SET_LATER_MS without panel input (scrn.idle),
- * never on every detent; settings_poll still waits for the transport */
-#define SET_LATER_MS 10000u
+ * never on every detent; settings_poll still waits for the transport (SET_LATER_MS: before smx_page_on) */
 static struct { uint8_t on, page, home, layer; } set_later __attribute__((section(".pool")));
 static void settings_later(void)
 {

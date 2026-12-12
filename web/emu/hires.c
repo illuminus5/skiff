@@ -13,8 +13,8 @@
  *     panel pixel), so the whole screen can be drawn again at another size without the firmware drawing anything;
  *   - a piece is drawn at s: rectangles as they are, a slanted line as a line of the same width, text and icons from
  *     their outlines (build/gen/ui_outlines.h, tools/gen_outlines.py) at the glyph's true pen position, a knob's ring
- *     as a ring. A bitmap without an outline (the pixel faces of THEME CRYPT and NEON, a sprite) keeps its pixels:
- *     the ones it changed, as rectangles.
+ *     as a ring. A bitmap without an outline (the pixel faces of THEME CRYPT and NEON, and (2.8) those themes' icons,
+ *     a sprite) keeps its pixels: the ones it changed, as rectangles.
  * The 240 x 240 picture is untouched by all of this: it stays what the unit shows, pixel for pixel, and the cast's
  * frame check (cast.c cast_px) is still made on it. Layout is the firmware's: where a text starts, its advances and
  * kerning come from the same tables, so nothing moves; only the shapes are finer.
@@ -150,10 +150,13 @@ static void hi_glyph(const void *fv, uint32_t ch, int32_t x, int32_t pen, int32_
     hi_push(1);
 }
 
+/* (2.8) THEME CRYPT and NEON: an icon as their text, the pixels the unit draws (hi_bitmap). Their icons are inked
+ * through a ramp from fg to a bg that is not the colour under them (NEON's cyan eye, CRYPT's two-tone gear): an
+ * outline in fg alone lost both the second colour and the themes' pixel look */
 static void hi_icon(int32_t x, int32_t y, uint32_t size, uint32_t id, uint16_t fg)
 {
     int32_t *q;
-    if (hi_mute || id >= OL_ICON.n || !OL_ICON.g[id].n || !(q = hi_put(10))) {
+    if (hi_mute || ux.crypt || ux.neon || id >= OL_ICON.n || !OL_ICON.g[id].n || !(q = hi_put(10))) {
         hi_push(0);
         return;
     }

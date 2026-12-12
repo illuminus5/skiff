@@ -207,17 +207,20 @@ static void noise_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const
         }
         x = w;
         if (colr) {                                   /* pink: three leaky poles (Kellet), brown: a leaky integrator */
-            int32_t pk;
-            b0 = ((b0 * 32690) >> 15) + ((w * 3245) >> 15);
-            b1 = ((b1 * 31555) >> 15) + ((w * 9716) >> 15);
-            b2 = ((b2 * 18678) >> 15) + ((w * 17247) >> 14);
+            int32_t pk;                               /* ((2.8) each pole as b - b (1 - k), rounded so it equals
+                                                       * (b k) >> 15 exactly: b k overflowed 32 bits on a level held
+                                                       * ~30 samples (a slow LFSR or sequence), a click) */
+            b0 += ((w * 3245) >> 15) - ((b0 * 78 + 32767) >> 15);
+            b1 += ((w * 9716) >> 15) - ((b1 * 1213 + 32767) >> 15);
+            b2 += ((w * 17247) >> 14) - ((b2 * 14090 + 32767) >> 15);
             pk = (b0 + b1 + b2 + ((w * 6055) >> 15)) >> 2;
             if (colr <= (64 << 8)) {
-                x = w + mulq15(pk - w, cf);
+                x = w + (int32_t)(((int64_t)(pk - w) * cf) >> 15);
             } else {
-                br = ((br * 32580) >> 15) + ((w * 3480) >> 15);
-                x = pk + mulq15(br - pk, cf);
+                br += ((w * 3480) >> 15) - ((br * 188 + 32767) >> 15);
+                x = pk + (int32_t)(((int64_t)(br - pk) * cf) >> 15);
             }
+            x = clamp(x, -65535, 65535);              /* (the filter's products in 32 bits) */
         }
         /* the SVF (dsp.c tsvf_lp, with the band-pass), rounded: at low cutoffs the floor of the shifts
          * walked the integrators off zero (DC) */

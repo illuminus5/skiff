@@ -317,7 +317,7 @@ static void as_edit(uint32_t i)                          /* a change a project h
 }
 static int autosave_test(void)
 {
-    int bad = 0, ok;
+    int bad = 0, ok, s;
     uint32_t w, k, b0, minute;
     step_t st[NSTEP];
     project_store_t raw;
@@ -349,20 +349,27 @@ static int autosave_test(void)
     ok &= as.writes == 1u;
     as_run(1500u);
     bad += check("autosave: changed while playing: no write until stopped and idle 2 s, then one", ok && as.writes == 2u);
+    s = autosave_state() == 0u;                          /* ((2.8, #186) the editor's saved state along it) */
     as_edit(1);
+    s &= autosave_state() == 1u;
     fm1_in.notes = 1u << 7;                              /* a key held (playing the sound, stopped) */
     as_run(60000u);
     ok = as.writes == 2u;
+    s &= autosave_state() == 1u;
     fm1_in.notes = 0;
     trk[1].v[0].active = 1;                              /* .. its release still sounding */
     as_run(20000u);
     ok &= as.writes == 2u;
+    s &= autosave_state() == 1u;
     trk[1].v[0].active = 0;
     as_run(AS_IDLE_MS - 1000u);
     ok &= as.writes == 2u;
+    s &= autosave_state() == 1u;
     as_run(1500u);
     bad += check("autosave: a key held, a voice sounding: no write (an erase stops the audio); after, idle 2 s: one",
                  ok && as.writes == 3u);
+    bad += check("(2.8, #186) the editor's state: saved; a change: not yet, through the key, the release and the 2 s; "
+                 "written: saved", s && autosave_state() == 0u);
     as_run(60000u);
     as_edit(2);                                          /* written 2 s on; then edits 5 s apart: the 20 s gap */
     as_run(AS_IDLE_MS + 1000u);
@@ -410,6 +417,8 @@ static int autosave_test(void)
     w = pool_erases;
     as_run(300000u);
     bad += check("autosave: RESTORE LAST OFF: none restored, none written", ok && !as.writes && as_erases == b0);
+    bad += check("(2.8, #186) the editor's state with RESTORE LAST OFF: 2 (power-on brings back none)",
+                 autosave_state() == 2u);
     {   /* (phase 5) the patterns are kept all the same: edit 7's track (T4 of four) its pattern's */
         static step_t st4[NSTEP];
         static motion_store_t ms4;

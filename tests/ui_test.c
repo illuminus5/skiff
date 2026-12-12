@@ -3220,6 +3220,32 @@ static int test_edit_cycle(void)
                          !memcmp(dx_kit, edited, sizeof edited) && TSEL->eng_req == ENGI_DRUMX && TSEL->preset == 3u);
             set_engine_of(TSEL, ENGI_DRUM); go_home(); frame();
         }
+        {   /* (2.8, #172) one kit for the project: a kit preset on a DRUM-X track while another track plays DRUM-X says
+             * so (that track's number), then the way back; SAVE held: the kit back. Alone, or HADRON KIT (no kit of its
+             * own): nothing said */
+            uint32_t me = trk_index(TSEL), o = me ? 0u : 1u, k, others = 0, was = trk[o].eng_req;
+            char want[] = "T1 PLAYS THIS KIT TOO";
+            for (k = 0; k < NTRK; k++)
+                others += k != me && trk[k].eng_req % NENGINES == ENGI_DRUMX;
+            set_engine_of(TSEL, ENGI_DRUMX); frame();
+            ui.msg_t = 0;
+            apply_preset(3u); frame();                /* DEEP KIT, no other DRUM-X track */
+            ok = !others && !ui.msg_t && !memcmp(dx_kit, DX_KITS[DRUMX_PKIT[3] - 1u], sizeof dx_kit);
+            set_engine_of(&trk[o], ENGI_DRUMX); frame();
+            ui.msg_t = 0;
+            apply_preset(1u); frame();                /* HADRON KIT: the kit as it is */
+            ok &= !ui.msg_t;
+            apply_preset(4u); frame();                /* CLICK KIT */
+            want[1] = (char)('1' + o);
+            ok &= msg_is(want) && str_eq(ui.msg2, "HOLD SAVE: UNDO") &&
+                  !memcmp(dx_kit, DX_KITS[DRUMX_PKIT[4] - 1u], sizeof dx_kit);
+            hold(B_SAVE);
+            ok &= !memcmp(dx_kit, DX_KITS[DRUMX_PKIT[3] - 1u], sizeof dx_kit) && TSEL->preset == 3u;
+            bad += check("(2.8, #172) a kit preset while another track plays DRUM-X: T1 PLAYS THIS KIT TOO, then HOLD "
+                         "[SAVE]: UNDO; SAVE held: the kit back; alone or HADRON KIT: nothing said", ok);
+            set_engine_of(&trk[o], was);
+            set_engine_of(TSEL, ENGI_DRUM); go_home(); frame();
+        }
         memcpy(dx_kit, keep, sizeof keep);
     }
     go_title("OP2 ENV"); ui.fam_last[FAM_EDIT] = ui.page;
@@ -8382,6 +8408,19 @@ static int test_u4(void)
     for (i = 0; i < NELEM(M); i++)
         ok &= head_hint_w(M[i], 999) <= 236 - HB_MSG_X && str_len(M[i]) < sizeof ui.msg2;
     bad += check("U4 F3 L6: every new message fits the header (from x 106) and the second line", ok);
+    {   /* (2.8, #165) a way out with "[TAG]"s: stored as the words the header shows, nothing cut ("[SAVE] >
+         * PATTERNS: CLEAR" is 24 characters, msg2 holds 23) */
+        static const char *const W[] = {WAY_PATTERNS, WAY_MOTION, "[GLO] + [SELECT]: TEMPO", "HOLD [SAVE]: UNDO"};
+        static const char *const SAYS[] = {"SAVE > PATTERNS: CLEAR", "AUTOMATION: DELETE ONE", "GLO + SELECT: TEMPO",
+                                           "HOLD SAVE: UNDO"};
+        for (ok = 1, i = 0; i < NELEM(W); i++) {
+            ui_way("PATTERNS FULL", W[i]);
+            ok &= str_eq(ui.msg2, SAYS[i]);
+        }
+        ui.msg_t = 0; ui.msg2[0] = 0;
+        bad += check("(2.8, #165) a way out names its keys as [TAG]s and comes out whole: SAVE > PATTERNS: CLEAR, "
+                     "GLO + SELECT: TEMPO, HOLD SAVE: UNDO", ok);
+    }
     ui_power_on();
     param_format(&GP[G_RTYPE], 1, v, &u);
     ok = str_eq(v, "SPRING");
