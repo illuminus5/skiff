@@ -2230,6 +2230,7 @@ static void knob_arc(int32_t x, int32_t y, int32_t r, const uint8_t *cov, const 
 {
     const uint16_t *rt = ramp(tr, bg), *rv = ramp(vc, bg);
     int32_t i, j, m;
+    HI_ARC(x, y, r, lo, hi, tr, vc);                 /* ((Skiff) the high-res screen: gfx.c's hooks) */
     for (j = 0; j < r; j++)
         for (i = 0; i < r; i++) {
             uint32_t k = (uint32_t)(j * r + i), a = (cov[k >> 1] >> ((k & 1u) ? 0 : 4)) & 15u;
@@ -2244,6 +2245,7 @@ static void knob_arc(int32_t x, int32_t y, int32_t r, const uint8_t *cov, const 
                 cv_px[(uint32_t)py * cv_w + (uint32_t)px] = (s >= lo && s <= hi ? rv : rt)[a];
             }
         }
+    HI_ARC_END();
 }
 /* value v of lo..hi as an arc: from the start, or (bipolar, lo < 0) from 12 o'clock with a 1 px nub at 0 */
 static void knob(int32_t x, int32_t y, int32_t r, const uint8_t *cov, const uint8_t *ang, int32_t v, int32_t lo,

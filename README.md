@@ -347,7 +347,9 @@ or a recording; (2.0) its Drum kit switch makes a slot a kit for DRUM: a WAV a l
 levels to each other kept. On 2.0 its Restore converts a backup of before (Skiff 1.x,
 Felucca) first, and lists what it converted. (2.6) Its Screen tab shows the FM-1's screen as large as the window
 allows, on the computer or on an Android phone or tablet in Chrome with the FM-1 plugged into it: a copy of Skiff in
-the page follows the unit and draws what it draws, and the USB audio stays on. (2.7, #142) The SMK-37's too, the
+the page follows the unit and draws what it draws, and the USB audio stays on. The page draws it at the display's own
+resolution, not the panel's 240 x 240 enlarged: text, icons and curves stay sharp at any window size, in full screen
+and on a 4K display. (2.7, #142) The SMK-37's too, the
 screen alone: its keys, pads, faders, wheels and pedal followed. (2.7) Its Full screen button fills the display with it; Controls draws the FM-1's panel round the screen (the screen large, the
 knobs, buttons and keys beside it; on a phone held upright, the FM-1's tall drawing), so you can work the FM-1 from
 the page: click or tap the buttons and keys, drag or scroll a knob, Shift-click or right-click to hold a button down

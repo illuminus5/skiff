@@ -12,7 +12,7 @@ const [wasmPath, dir] = process.argv.slice(2);
 if (!wasmPath || !dir) { console.error("usage: node cast_test.mjs felucca_cast.wasm DIR"); process.exit(2); }
 const wasm = readFileSync(wasmPath);
 async function instance() {
-  const { instance } = await WebAssembly.instantiate(wasm, {});
+  const { instance } = await WebAssembly.instantiate(wasm, { env: { emscripten_notify_memory_growth() {} } });
   instance.exports._initialize();
   return instance.exports;
 }

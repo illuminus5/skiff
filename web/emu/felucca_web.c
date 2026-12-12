@@ -146,6 +146,17 @@ static void fm1_irq_off(void) {}
 static void fm1_irq_on(void) {}
 
 /* ----------------------------------------------------------- the screen --- */
+/* (Skiff Studio) -DFELUCCA_HIRES=1: a second picture beside the 240 x 240 one, at a whole multiple of its size, drawn
+ * from what gfx.c's calls ask for (hires.h: the hooks; hires.c at the end of this file: web_hi_scale, web_hi_screen,
+ * web_hi_dirty). The 240 x 240 frame below is the same either way */
+#ifndef FELUCCA_HIRES
+#define FELUCCA_HIRES 0
+#endif
+#if FELUCCA_HIRES
+#include "hires.h"
+#else
+#define HI_FILL(x, y, w, h, c) ((void)0)
+#endif
 #ifndef WEB_LCD_HOOK
 #define WEB_LCD_HOOK(npx) ((void)0)      /* ((Skiff Studio) the cast's copy: a piece's pixels, as the unit's LCD sends them */
 #endif
@@ -157,6 +168,7 @@ static void lcd_fill(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint16_t c)
     uint16_t sw = (uint16_t)((c >> 8) | (c << 8));
     CAST(cast_px(x | y << 8 | w << 16 | h << 24, c, 0, 0u));   /* ((Skiff Studio) as the unit's lcd.c) */
     WEB_LCD_HOOK(w * h);
+    HI_FILL(x, y, w, h, c);
     for (j = 0; j < h && y + j < 240u; j++)
         for (i = 0; i < w && x + i < 240u; i++)
             web_fb[(y + j) * 240u + x + i] = sw;
@@ -177,6 +189,7 @@ static void lcd_power(uint32_t s)              /* MENU > SCREEN OFF (lcd.c): off
 {
     if (!s) {
         memset(web_fb, 0, sizeof web_fb);
+        HI_FILL(0, 0, 240, 240, 0);
         web_draws++;
     }
 }
@@ -649,3 +662,6 @@ EXPORT uint32_t web_screen_draws(void) { return web_draws; }
 EXPORT uint32_t web_now_ms(void) { return fm1_ms; }
 EXPORT uint32_t web_playing(void) { return song.playing; }
 EXPORT uint32_t web_sample_rate(void) { return FS; }
+#if FELUCCA_HIRES
+#include "hires.c"
+#endif

@@ -264,6 +264,7 @@
   #scr-svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
   #scr-screen { position: absolute; inset: 0; width: 100%; height: 100%; background: black;
                 image-rendering: pixelated; border-radius: 6px; cursor: zoom-in; }
+  #scr-screen.hi { image-rendering: auto; }       /* (the high-res picture, scrDrawHi: scaled down smoothly) */
   #scr-dev.ctl #scr-screen { inset: auto; border-radius: 0; cursor: default; }
   #scr-wrap:fullscreen { background: black; }
   #scr-wrap:fullscreen #scr-dev { width: min(100vw, calc(100vh * var(--ar))); }
@@ -7567,10 +7568,38 @@ const scrCtx = $("scr-screen").getContext("2d"), scrImg = scrCtx.createImageData
 function scrSay(text, bad = false) { $("scr-status").textContent = text; $("scr-status").classList.toggle("bad", bad); }
 function scrButtons() { $("scr-start").disabled = scr.state !== "idle"; $("scr-stop").disabled = scr.state === "idle"; }
 const scrSmk = () => !!(dev && dev.info && dev.info.cast & 4);   /* (2.7) an SMK-37's cast: its copy, no panel yet */
-async function scrInstance(wasm) {
-  const { instance } = await WebAssembly.instantiate(wasm, {});
+async function scrInstance(wasm) {                /* (its memory grows with the high-res picture: Emscripten tells) */
+  const { instance } = await WebAssembly.instantiate(wasm, { env: { emscripten_notify_memory_growth() {} } });
   instance.exports._initialize();
   return instance.exports;
+}
+/* The screen in high resolution (web/emu/hires.c, a copy built with it: web_hi_scale). The panel has 240 x 240 pixels;
+   on a computer the canvas is several times that, and enlarged pixels stay pixels. So the copy also draws a picture
+   a whole multiple s of the panel's size, text and icons from their outlines, and the canvas takes that one: s is the
+   first multiple with at least as many pixels as the canvas has on this display (its CSS size by devicePixelRatio:
+   a larger window, full screen, a 4K display or the browser's zoom each ask for a larger s), so the browser only ever
+   scales it down a little, smoothly. The 240 x 240 frame stays the unit's, and the cast's checks are made on it. */
+const SCR_HI_MAX = 16;                             /* (hires.c HI_MAX: 3840 pixels a side) */
+const scrHi = { copy: null, s: 0, img: null };
+function scrDrawHi(c) {
+  const cv = $("scr-screen"), w = cv.getBoundingClientRect().width * (window.devicePixelRatio || 1);
+  if (scrHi.copy !== c) Object.assign(scrHi, { copy: c, s: 0, img: null });
+  if (w < 1) return true;                          /* (not laid out yet) */
+  const want = Math.max(1, Math.min(SCR_HI_MAX, Math.ceil(w / 240 - 0.02)));
+  if (want !== scrHi.s || cv.width !== 240 * scrHi.s) {
+    const s = c.web_hi_scale(want);                /* (the copy draws its whole screen again at s; 0: no memory for it) */
+    if (!s) { scrHi.s = 0; return false; }
+    scrHi.s = s;
+    scrHi.img = null;
+    cv.width = cv.height = 240 * s;
+    cv.classList.add("hi");
+  }
+  const d = new Int32Array(c.memory.buffer, c.web_hi_dirty(), 4), n = 240 * scrHi.s;   /* x y w h: what changed */
+  if (!d[2] || !d[3]) return true;
+  if (!scrHi.img || scrHi.img.data.buffer !== c.memory.buffer)   /* (the copy's memory grew: its buffer is a new one) */
+    scrHi.img = new ImageData(new Uint8ClampedArray(c.memory.buffer, c.web_hi_screen(), n * n * 4), n, n);
+  scrCtx.putImageData(scrHi.img, 0, 0, d[0], d[1], d[2], d[3]);
+  return true;
 }
 /* the backup's objects into an empty copy's flash (felucca_web.c web_restore_object), and that flash out */
 async function scrFlash(wasm, file) {
@@ -7691,6 +7720,11 @@ function scrPump() {
   const c = scr.copy;
   if (!c || scr.state !== "on") return;
   scr.pumpAt = Date.now();
+  if (scrHi.s && scrHi.copy === c && (document.hidden || tab !== "screen")) {
+    c.web_hi_scale(0);                             /* (not shown: no picture to keep up; scrDrawHi asks for it again) */
+    scrHi.s = 0;
+    scrHi.img = null;
+  }
   while (scr.queue.length) {
     const n = Math.min(64, scr.queue.length), buf = new Uint32Array(c.memory.buffer, c.cf_buf(), 256);
     for (let i = 0; i < n; i++) buf.set(scr.queue[i], 4 * i);
@@ -7719,7 +7753,11 @@ function scrPump() {
 function scrDraw() {
   const c = scr.copy;
   if (!c || scr.state !== "on") return;
-  if (tab === "screen" && !document.hidden && c.web_screen_draws() !== scr.draws) {
+  if (tab === "screen" && !document.hidden && c.web_hi_scale && scrDrawHi(c)) {
+    /* (drawn in high resolution) */
+  } else if (tab === "screen" && !document.hidden && c.web_screen_draws() !== scr.draws) {
+    const cv = $("scr-screen");
+    if (cv.width !== 240) { cv.width = cv.height = 240; cv.classList.remove("hi"); }   /* (a copy without hires.c) */
     scr.draws = c.web_screen_draws();
     const fb = new Uint16Array(c.memory.buffer, c.web_screen(), 240 * 240), px = scrImg.data;
     for (let i = 0; i < 240 * 240; i++) {
