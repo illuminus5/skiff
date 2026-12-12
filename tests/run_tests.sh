@@ -409,6 +409,8 @@ if [ -f build/gen/felucca_tables.h ]; then
     $CC -O2 -w -Ibuild/gen -Ifirmware/src -o "$OUT/stdelay_test" tests/stdelay_test.c -lm
     run "(2.5) DELAY MODE: MONO bit for bit as 2.2, STEREO sides, PING crossing, feedback, corners, a change, stereo chorus, sends; demos" "$OUT/stdelay_test" build/fx_demo
     $CC -O2 -w -Ibuild/gen -Ifirmware/src -o "$OUT/regress" tests/regress.c -lm
+    $CC -O2 -w -Ibuild/gen -Ifirmware/src -o "$OUT/soundplus_modes_test" tests/soundplus_modes_test.c -lm
+    run "Sound+ oscillators, mallet and effects" "$OUT/soundplus_modes_test"
     run "regression: golden renders, health, voices, CPU budget" "$OUT/regress" tests/golden.txt tests/cpu_baseline.txt
     # (Skiff 1.3) the second core (MENU > CPU 2 CORES: fx.c mix_block, tests/c1_host.h): a thread renders the tracks
     # handed to it, bit for bit; a FELUCCA_CPU2=0 build (none of it) gives the same golden renders

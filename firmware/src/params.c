@@ -71,8 +71,8 @@ static const char *const N_ROUTE[] = {"CH1-" TRK_STR(NTRK), "SEL"};   /* MIDI IN
                                                                          * ignored / all -> selected */
 static const char *const N_NOTE[] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
 static const char *const N_DASH[] = {"--"};
-static const char *const N_RTYPE[] = {"ROOM", "SPRING", "HALL"};   /* G_RTYPE: the reverb bus's model (fx.c) */
-static const char *const N_CMODE[] = {"CHORUS", "FLANGER", "PHASER"};   /* (Skiff phase 9) G_CMODE (fx.c cho_mode) */
+static const char *const N_RTYPE[] = {"ROOM", "SPRING", "HALL", "SHIMMER"};   /* G_RTYPE: the reverb bus's model (fx.c) */
+static const char *const N_CMODE[] = {"CHORUS", "FLANGER", "PHASER", "ENSEMBLE", "RESO", "VOWEL", "TAPE ECHO", "TRANSIENT", "PALME", "PING PONG", "CLOUDS"};   /* (Skiff phase 9) G_CMODE (fx.c cho_mode) */
 static const char *const N_DMODE[] = {"MONO", "STEREO", "PING"};        /* (2.5) G_DMODE: DM_MONO .. DM_PING (fx.c) */
 static const char *const N_GO[] = {"--", "GO"};
 static const char *const N_SLCR[] = {"OFF", "GATE", "STUT"};             /* SL_OFF .. SL_STUT (slicer.c) */

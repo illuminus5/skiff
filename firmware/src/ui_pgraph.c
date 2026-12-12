@@ -173,6 +173,17 @@ static void graph_chorus(uint16_t c)
 {
     int32_t x, py = 74, a = song.g[G_CDEPTH] * 44 / 127, fb = song.g[G_CFDBK], b = a * fb / 127, ey;
     uint32_t inc = (0xFFFFFFFFu / 216u) * (uint32_t)(1 + song.g[G_CRATE] * 5 / 127), mode = (uint32_t)song.g[G_CMODE];
+    if (mode >= CM_ENSEMBLE && mode <= CM_CLOUDS) {
+        pg_text(12, 16, N_CMODE[mode], T_MID);
+        if (mode == CM_ENSEMBLE) {
+            pg_hline(12, 228, 74, T_LINE);
+            for (int32_t tap = 0; tap < 3; ++tap) {
+                int32_t tx = 52 + tap * 62 + sine_i(fx.cho_ph + (uint32_t)tap * 0x55555555u) * a / 65536;
+                cv_line_t(tx, 74, tx, 40 + tap * 6, c, 3);
+            }
+        }
+        return;
+    }
     if (mode == 1u || mode == 2u) {
         if (ux.crypt) {                              /* (CRYPT: ASCII art over its shade, 37 columns of 9 lines, a skull on
                                                       * its highest peak) */
@@ -570,6 +581,40 @@ static void graph_osc(const track_t *t, uint16_t c)
     int32_t mix = t->p[P_E2], det = t->p[P_E1], x, py = 0, py2 = 0;
     char b[40], v[12];
     const char *unit;
+    if (t->p[P_E0] >= AW_SUPERSAW && t->p[P_E0] <= AW_ARC) {
+        const char *name = N_ANALOG_WAVE[t->p[P_E0]];
+        pg_text(12, 16, name, T_MID);
+        pg_hline(12, 228, 74, T_LINE);
+        for (x = 12; x <= 228; ++x) {
+            uint32_t phase = (uint32_t)(x - 12) * cyc;
+            int32_t y = 74 - osc_shape(0, phase) * 25 / 1000;
+            if (t->p[P_E0] == AW_WAVETABLE) {
+                uint32_t frame = (t->p[P_E3] >= 64 ? 4u : 0u) + (uint32_t)mix / 43u;
+                y = 74 - soundplus_frame(frame, phase) / 1200;
+            } else if (t->p[P_E0] == AW_PALETTE) {
+                uint32_t pair = (uint32_t)t->p[P_E3] >> 3;
+                int32_t va = palette_wave(pair >> 2, phase, cyc);
+                int32_t vb = palette_wave(pair & 3u, phase * 2u, cyc * 2u);
+                y = 74 - (va + mulq15(vb - va, mix * 258)) / 1200;
+            } else if (t->p[P_E0] == AW_MIXTUR) {
+                y = 74 - (osc_shape(0, phase) + osc_shape(0, phase / 3u) / 2) / 52;
+            } else if (t->p[P_E0] == AW_BRASS) {
+                y = 74 - (osc_sine(phase) + osc_sine(phase * 2u) / 3) / 1800;
+            } else if (t->p[P_E0] == AW_ARC) {
+                uint32_t width = 0x80000000u - (uint32_t)t->p[P_E3] * 0x600000u;
+                y = 74 - osc_pulse(phase, cyc, width) / 1400;
+            } else {
+                int32_t sides = osc_shape(0, phase + (uint32_t)det * cyc / 16u) +
+                                osc_shape(0, phase - (uint32_t)det * cyc / 16u);
+                int32_t center = osc_shape(0, phase);
+                y = 74 - (center + mulq15((sides >> 1) - center, mix * 258)) / 40;
+            }
+            if (x > 12)
+                cv_line_t(x - 1, py, x, y, c, 2);
+            py = y;
+        }
+        return;
+    }
     if (ux.crypt) {                                  /* (Skiff C4) CRYPT: the wave as ASCII art (8 lines of 12 px), blood in
                                                       * its teeth; the second one faint */
         uint8_t L[37], L2[37];

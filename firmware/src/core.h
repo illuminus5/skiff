@@ -156,6 +156,8 @@ enum {                          /* global parameters */
                                  * chorus too in the stereo ones. GSID 27: SKF4 holds it, the fixed layouts don't */
     G_COUNT
 };
+
+enum { CM_CHORUS, CM_FLANGER, CM_PHASER, CM_ENSEMBLE, CM_RESO, CM_VOWEL, CM_TAPE_ECHO, CM_TRANSIENT, CM_PALME, CM_PING_PONG, CM_CLOUDS };
 enum { DM_MONO, DM_STEREO, DM_PING };   /* G_DMODE */
 
 /* stored parameters of an older layout -> today's P_* order. A store keeps np = the P_COUNT it was

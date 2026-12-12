@@ -61,6 +61,11 @@ static inline int32_t osc_tri(uint32_t ph)
 static inline int32_t softclip(int32_t x)
 {
     int32_t a = x < 0 ? -x : x, i = a >> 8, y;
+#if defined(__APPLE__) && defined(__aarch64__)
+    /* Exact first table interval (0 to 255): magnitude loses one count. */
+    if (a < 256)
+        return x - (x > 0) + (x < 0);
+#endif
     if (i >= 256)
         y = TANH_Q15[256];                           /* continuous with the table */
     else

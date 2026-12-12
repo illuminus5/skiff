@@ -41,11 +41,11 @@
 #include "phys_dsp.c"
 #include "phys_symp.c"
 
-enum { PM_MODAL, PM_STRING, PM_MEMB, PM_SYMP, PM_COUNT };
+enum { PM_MODAL, PM_STRING, PM_MEMB, PM_SYMP, PM_DRUM_LEGACY, PM_MALLET, PM_COUNT };
 #define PHYS_POLY 3
 /* output: model 1.0 -> this (VOICE_FS scale), then a soft knee; per model (a strike of all the modes in
  * phase peaks high but is short) */
-static const int32_t PHYS_GAIN[PM_COUNT] = {28000, 12000, 90000, 12000};
+static const int32_t PHYS_GAIN[PM_COUNT] = {28000, 12000, 90000, 12000, 28000, 42000};
 
 typedef struct {
     uint8_t model;               /* PM_* the state belongs to */
@@ -57,7 +57,7 @@ typedef struct {
 } phys_slot_t;
 
 
-static const char *const N_PHYS_MODEL[] = {"MODAL", "STRNG", "MEMB", "SYMP"};
+static const char *const N_PHYS_MODEL[] = {"MODAL", "STRNG", "MEMB", "SYMP", "RESERVED", "MALLET"};
 static const char *const N_PHYS_CHORD[] = {"OCT", "5TH", "4TH", "MAJ", "MIN", "SUS", "7TH", "ROOT", 0};
 /* per model: STRC .. EXC under their own names (phys_desc; range and default as edit[], 0 = edit[]) */
 static const param_desc_t PHYS_D_HARM = {"HARM", 0, 0, 127, 64, F_PCT, 0};
@@ -65,7 +65,10 @@ static const param_desc_t PHYS_D_BEND = {"BEND", 0, 0, 127, 0, F_PCT, 0};
 static const param_desc_t PHYS_D_CHRD = {"CHRD", N_PHYS_CHORD, 0, 127, 64, F_INT, 0};
 static const param_desc_t PHYS_D_SYMP = {"SYMP", 0, 0, 127, 20, F_PCT, 0};
 static const param_desc_t PHYS_D_BUZZ = {"BUZZ", 0, 0, 127, 0, F_PCT, 0};
+static const param_desc_t PHYS_D_MALLET = {"BODY", 0, 0, 127, 64, F_PCT, 0};
+static const param_desc_t PHYS_D_STRIKE = {"STRIKE", 0, 0, 127, 20, F_PCT, 0};
 static const param_desc_t *const PHYS_DESC[PM_COUNT][8] = {
+    [PM_MALLET] = {0, &PHYS_D_MALLET, 0, 0, &PHYS_D_STRIKE, 0, 0, 0},
     [PM_MEMB] = {0, &PHYS_D_HARM, 0, 0, 0, 0, &PHYS_D_BEND, 0},
     [PM_SYMP] = {0, &PHYS_D_CHRD, 0, 0, &PHYS_D_SYMP, 0, &PHYS_D_BUZZ, 0},
 };
@@ -128,10 +131,16 @@ static int32_t phys_nz[NTRK] = {[0 ... NTRK - 1] = 0x6A09E667};
 #else
 #define PHYS_RSEED(t) rng()
 #endif
+static uint32_t phys_model(const track_t *t)
+{
+    uint32_t model = (uint32_t)t->p[P_E0] % PM_COUNT;
+    return model == PM_DRUM_LEGACY ? PM_MODAL : model;
+}
+
 static void phys_note_on(track_t *t, voice_t *v)
 {
     phys_slot_t *S = phys_slot_of(t, v);
-    uint32_t md = (uint32_t)t->p[P_E0] % PM_COUNT;
+    uint32_t md = phys_model(t);
     if (!S)
         return;
     if ((!v->env && !v->env_out) || S->model != md)     /* a fresh voice (not a retrigger): from rest */
@@ -139,6 +148,7 @@ static void phys_note_on(track_t *t, voice_t *v)
     switch (md) {
     case PM_MODAL:
     case PM_MEMB:
+    case PM_MALLET:
         S->u.m.trig = 1;                                 /* a retrigger strikes the ringing body again */
         break;
     default:                                             /* STRNG, SYMP */
@@ -159,11 +169,51 @@ static __attribute__((noinline)) void phys_symp_pitches(const track_t *t, const 
     }
 }
 
+/* Four modes per instrument, in Q8 ratios relative to the fundamental. */
+static const uint16_t MALLET_RATIOS[8][4] = {
+    {256, 1024, 2560, 4378}, /* marimba */
+    {256, 1024, 2522, 3968}, /* vibraphone */
+    {256, 1472, 3174, 5120}, /* kalimba */
+    {256, 512, 768, 1229},   /* handpan */
+    {256, 512, 803, 1050},   /* steelpan */
+    {256, 714, 1382, 2286},  /* glockenspiel */
+    {256, 511, 768, 1082},   /* tubular bells */
+    {256, 768, 1536, 2688},  /* xylophone */
+};
+
+static __attribute__((noinline)) void mallet_block(px_modal_blk_t *block, px_modal_t *state, uint32_t pitch,
+                                                   const int16_t *p, int32_t bright, int32_t damp, int32_t accent)
+{
+    uint32_t model = (uint32_t)clamp(p[P_E1], 0, 127) >> 4;
+    int32_t decay, strike = p[P_E4] * 516;
+    uint64_t q = px_modal_q(0, bright, damp, &decay);
+    px_modal_exciter(block, state, pitch > 0x40000000u ? 0x40000000u : pitch,
+                     bright, 16384 + strike / 2, damp, accent, 0);
+    block->n = 0;
+    for (uint32_t i = 0; i < 4u; ++i) {
+        uint64_t frequency = (uint64_t)pitch * MALLET_RATIOS[model][i] >> 8;
+        px_svf_t c;
+        if (frequency >= 2143260078u)
+            break;
+        px_svf_coef(&c, (uint32_t)frequency, (uint32_t)(256u + ((frequency * q) >> 32)));
+        block->m[i].g = c.g;
+        block->m[i].rpg = c.rpg;
+        block->m[i].gh = c.gh;
+        block->m[i].a = (1 << 26) >> i;
+        state->s[i][0] = px_clamp(state->s[i][0], -(1 << 28), 1 << 28);
+        state->s[i][1] = px_clamp(state->s[i][1], -(1 << 28), 1 << 28);
+        q = q * (uint32_t)decay >> 16;
+        ++block->n;
+    }
+    for (uint32_t i = block->n; i < PX_NMODE; ++i)
+        state->s[i][0] = state->s[i][1] = 0;
+}
+
 static void phys_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const vmod_t *m)
 {
     const int16_t *p = t->p;
     phys_slot_t *S = phys_slot_of(t, v);
-    uint32_t md = (uint32_t)p[P_E0] % PM_COUNT, i, f0 = m->inc;
+    uint32_t md = phys_model(t), i, f0 = m->inc;
     int32_t y[CTL], ax[CTL];
     int32_t strc = p[P_E1] * 516, brit = clamp(p[P_E2] * 516 + m->cutoff * 2, 0, 65536);   /* Q16 0..1 */
     int32_t damp = p[P_E3] * 516, pos = p[P_E4], exc = p[P_E7] * 258;   /* exc Q15 */
@@ -180,6 +230,12 @@ static void phys_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const 
     case PM_MODAL: {
         px_modal_blk_t B;
         px_modal_block(&B, &S->u.m, f0, strc, brit, damp, acc, pos * 129, bow);   /* pos 0..1/4 */
+        px_modal_run(&B, &S->u.m, y, ax, n);
+        break;
+    }
+    case PM_MALLET: {
+        px_modal_blk_t B;
+        mallet_block(&B, &S->u.m, f0, p, brit, damp, acc);
         px_modal_run(&B, &S->u.m, y, ax, n);
         break;
     }
@@ -237,6 +293,14 @@ static const preset_t PHYS_PRESETS[] = {
     {"HARPSICHORD", {PM_STRING, 44, 112, 76, 10, 127, 0, 24}, {0, 100, 127, 50}, 0, 0, FX(0, 10, 10, 60), TAG(PT_KEYS)},
     /* (Skiff phase 9) more for every engine: basses, kits */
     {"UPRIGHT", {PM_STRING, 60, 60, 90, 20, 127, 0, 60}, {0, 100, 127, 40}, 0, 1, FX(20, 0, 5, 20), TAG(PT_BASS)},
+    {"WARM MARIMBA", {PM_MALLET, 0, 50, 39, 64, 91, 0, 0}, {0, 85, 127, 57}, 0, 0, FX(0, 11, 16, 36), TAG(PT_PLUCK)},
+    {"SOFT VIBES", {PM_MALLET, 16, 65, 70, 71, 82, 0, 0}, {0, 92, 127, 69}, 0, 0, FX(0, 35, 30, 52), TAG(PT_KEYS)},
+    {"AFR KALIMBA", {PM_MALLET, 32, 54, 47, 83, 100, 0, 6}, {0, 88, 127, 52}, 0, 0, FX(0, 10, 23, 34), TAG(PT_PLUCK)},
+    {"MID HANDPAN", {PM_MALLET, 48, 75, 72, 89, 89, 0, 4}, {0, 91, 127, 77}, 0, 0, FX(0, 18, 29, 69), TAG(PT_PLUCK)},
+    {"GLASS BELLS", {PM_MALLET, 80, 112, 76, 85, 101, 0, 7}, {0, 95, 127, 79}, 0, 0, FX(0, 22, 28, 57), TAG(PT_PLUCK)},
+    {"STEEL DREAM", {PM_MALLET, 64, 88, 61, 72, 91, 0, 5}, {0, 90, 127, 70}, 0, 0, FX(0, 35, 26, 50), TAG(PT_KEYS)},
+    {"WOODEN KEYS", {PM_MALLET, 112, 80, 36, 96, 105, 0, 14}, {0, 79, 127, 45}, 0, 0, FX(0, 7, 15, 33), TAG(PT_KEYS)},
+    {"VELVET MALT", {PM_MALLET, 96, 61, 85, 55, 78, 0, 0}, {1, 100, 127, 96}, 0, 0, FX(0, 25, 22, 61), TAG(PT_PLUCK)},
 };
 
 static const engine_t ENG_PHYS = {
