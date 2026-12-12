@@ -487,9 +487,122 @@ static int arp_grid_test(void)
                  ag_n > 8u && ag_on_lines((press / (2u * period) + 1u) * 2u, 0, period, sw));
     return bad;
 }
+/* (Skiff) MIDI Bank Select: the bank picks the engine (ENGINE_ORDER), Program its n-th factory preset (PRESETS order,
+ * aliases skipped); Bank P is the user presets. A Bank alone takes the engine's first sound once the Program Change
+ * that may follow has had MIDI_BANK_SETTLE_MS; a Program Change without a Bank keeps the 1.3 rule; a bank a light
+ * track may not play changes nothing. MIDI IN SEL: the selected track, as Program Change alone */
+static uint32_t engine_named(const char *name)
+{
+    uint32_t e;
+    for (e = 0; e < NENGINES && !str_eq(ENGINES[e]->name, name); e++)
+        ;
+    return e < NENGINES ? e : 0u;
+}
+static uint32_t bank_of(uint32_t e)
+{
+    uint32_t b;
+    for (b = 0; b < NENG_SHOWN && ENGINE_ORDER[b] != e; b++)
+        ;
+    return b;
+}
+static uint32_t shown_preset(uint32_t e, uint32_t n)
+{
+    uint32_t k = 0;
+    for (; k < ENGINES[e]->npresets; k++)
+        if (preset_orig(ENGINES[e], k) == k && n-- == 0u)
+            break;
+    return k;
+}
+static int bank_select_test(void)
+{
+    int bad = 0, ok;
+    uint32_t e, b, e_phase = engine_named("PHASE"), e_analog = engine_named("ANALOG");
+    uint32_t e_lofi = engine_named("LOFI"), e_trio = engine_named("TRIO"), e_phys = engine_named("PHYS");
+    midi_test_reset();
+    song.g[G_ROUTE] = 0;
+    sel_set(0);
+
+    /* Bank C + Program 5 on channel 2: engine and preset together */
+    b = bank_of(e_phase);
+    midi_event(0xB0u, 1, 0, b);                       /* CC0: Bank Select MSB */
+    midi_event(0xB0u, 1, 32, 0);                      /* CC32: LSB 0, as Wysiwyl sends it */
+    midi_event(0xC0u, 1, 4, 0);                       /* Program 5 (0-based 4) */
+    frame();
+    ok = b < NENG_SHOWN && trk[1].eng_req % NENGINES == e_phase &&
+         trk[1].preset == shown_preset(e_phase, 4);
+    bad += check("BANK SELECT: Bank + Program picks the engine and its n-th preset", ok);
+
+    /* the same through the real USB/TRS queue, whole messages */
+    midi_test_reset();
+    song.g[G_ROUTE] = 0;
+    queued(0xB1, 0, b, 1);
+    queued(0xB1, 32, 0, 1);
+    queued(0xC1, 4, 0, 1);
+    frame();
+    ok = trk[1].eng_req % NENGINES == e_phase && trk[1].preset == shown_preset(e_phase, 4);
+    bad += check("BANK SELECT: the USB/TRS queue carries Bank Select and Program Change", ok);
+
+    /* Bank alone: the engine's first sound once the settle window has passed, not before */
+    b = bank_of(e_analog);
+    midi_event(0xB0u, 2, 0, b);                       /* channel 3: track 3, LOFI at power-on */
+    frame();
+    ok = trk[2].eng_req % NENGINES != e_analog;       /* 16 ms: the Program Change may still come */
+    frame();
+    ok &= b < NENG_SHOWN && trk[2].eng_req % NENGINES == e_analog &&
+          trk[2].preset == shown_preset(e_analog, 0);
+    bad += check("BANK SELECT: a Bank alone loads the engine's first sound after the settle window", ok);
+
+    /* Program alone: the 1.3 rule, the current engine's n-th preset */
+    midi_test_reset();
+    song.g[G_ROUTE] = 0;
+    e = trk[0].eng_req;
+    midi_event(0xC0u, 0, 2, 0);
+    frame();
+    ok = e < NENGINES && trk[0].eng_req == e && trk[0].preset == shown_preset(e, 2);
+    bad += check("BANK SELECT: Program Change without a Bank keeps the 1.3 rule", ok);
+
+    /* a light track may not play PHYS: the bank and its program change nothing */
+    midi_test_reset();
+    song.g[G_ROUTE] = 0;
+    e = trk[4].eng_req;
+    midi_event(0xB0u, 4, 0, bank_of(e_phys));
+    midi_event(0xC0u, 4, 0, 0);
+    frame();
+    ok = trk[4].eng_req == e;
+    bad += check("BANK SELECT: T5 refuses PHYS, as the UI does", ok);
+
+    /* Bank P: a user preset on any track (not only the selected one) */
+    midi_test_reset();
+    song.g[G_ROUTE] = 0;
+    sel_set(0);
+    set_engine_of(&trk[0], e_lofi);
+    {
+        int rc = up_store(0, "BANK TEST");
+        ok = rc == 0 || rc == 3;                      /* (3: no flash in the host build, kept in RAM) */
+    }
+    sel_set(2);
+    midi_event(0xB0u, 2, 0, MIDI_BANK_USER);          /* channel 3: track 3 */
+    midi_event(0xC0u, 2, 0, 0);                       /* user slot 1 */
+    frame();
+    ok &= trk[2].eng_req % NENGINES == e_lofi && trk[2].user == 1u;
+    bad += check("BANK SELECT: Bank P loads a user preset on the channel's track", ok);
+
+    /* MIDI IN SEL: any channel plays the selected track */
+    midi_test_reset();
+    song.g[G_ROUTE] = 1;
+    sel_set(4);
+    midi_event(0xB0u, 9, 0, bank_of(e_trio));         /* channel 10 */
+    midi_event(0xC0u, 9, 1, 0);
+    frame();
+    ok = trk[4].eng_req % NENGINES == e_trio && trk[4].preset == shown_preset(e_trio, 1);
+    song.g[G_ROUTE] = 0;
+    bad += check("BANK SELECT: MIDI IN SEL, any channel's Bank + Program plays the selected track", ok);
+    return bad;
+}
 int main(void)
 {
     int bad = controls_test() + sustain_test() + ownership_test() + clock_test(1) + clock_test(2) + clock_arp_and_boundaries() +
-              arp_ext_stop_test() + arp_grid_test() + usb_burst_test() + route_test() + cc_map_test() + clock_tempo_test();
+              arp_ext_stop_test() + arp_grid_test() + usb_burst_test() + route_test() + cc_map_test() + clock_tempo_test() +
+              bank_select_test();
     printf("%s\n", bad ? "MIDI CONTROL/CLOCK TEST FAILED" : "MIDI control/clock integration tests passed"); return bad != 0;
 }

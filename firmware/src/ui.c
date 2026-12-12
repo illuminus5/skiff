@@ -12,6 +12,7 @@ static int proj_old(uint32_t slot);          /* ((2.0) OLD FORMAT: project.c) */
 static int up_used(uint32_t k);              /* user presets: upreset.c */
 static int up_old(uint32_t k);               /* ((2.0) OLD FORMAT) */
 static int up_load(uint32_t k);
+static int up_load_to(track_t *t, uint32_t k);   /* (Skiff) a user preset on any track: MIDI Bank Select P */
 static uint32_t up_count(void);
 static uint32_t up_nth(uint32_t n);
 static uint32_t up_rank(uint32_t slot);
@@ -317,6 +318,8 @@ static struct {
     uint32_t cc_last;            /* ((2.2) CC OUT: the last a knob sent, track << 16 | CC << 8 | value, + 1 (midi_learn.c) */
     volatile uint8_t mpc[NTRK];  /* ((1.3) MIDI Program Change per track, 0x80 | program, 0 none: midi_control.c mpc_io
                                   * notes it, midi_pc_poll loads it) */
+    volatile uint8_t mbank[NTRK];    /* (Skiff) MIDI Bank Select per track: 0 none, 1..16 = CC0 0..15 (midi_control.c) */
+    volatile uint32_t mbank_ms[NTRK]; /* (Skiff) when that Bank came: a Bank alone waits for its Program Change */
     uint16_t menu_scroll;        /* continuous ABOUT + CREDITS position, pixels */
     uint32_t menu_sig, home_t0;  /* HOME press time (btn_hold) */
     uint8_t force;               /* full redraw pending */
@@ -1941,9 +1944,13 @@ static uint32_t preset_rank(const engine_t *e, uint32_t k)
 
 /* (Skiff 1.3, from Felucca 1.5.1, its #179 by renebohne) MIDI Program Change: program n on track t, as the PRESETS list
  * numbers the engine's sounds from 0: its n-th preset, the aliases skipped (preset_orig), loaded as from there (one
- * undo for a run of them). A program past the last is ignored, not wrapped: a number is always the same sound */
+ * undo for a run of them). A program past the last is ignored, not wrapped: a number is always the same sound.
+ * (Skiff) A Bank Select before it picks the engine: midi_control.c notes it, midi_bank_load puts the two together. */
 static void apply_preset_to(track_t *t, uint32_t pi);
 static volatile uint8_t *const mpc_io = ui.mpc;
+static volatile uint8_t *const mbank_io = ui.mbank;
+static volatile uint32_t *const mbank_ms_io = ui.mbank_ms;
+#define MIDI_BANK_SETTLE_MS 20u                      /* (Skiff) a Bank alone waits this long for its Program Change */
 static void midi_pc_load(track_t *t, uint32_t n)
 {
     uint32_t e = t->eng_req % NENGINES, k;
@@ -1953,17 +1960,28 @@ static void midi_pc_load(track_t *t, uint32_t n)
         ;
     apply_preset_to(t, k);
 }
+static void midi_bank_load(track_t *t, uint32_t bank, uint32_t n);   /* ((Skiff) below, after set_engine_of) */
 static void midi_pc_poll(void)                       /* main loop (ui_input) */
 {
-    uint32_t k, v;
+    uint32_t k, v, b, t;
     for (k = 0; k < NTRK; k++) {
-        if (!ui.mpc[k])
+        if (!ui.mpc[k] && !ui.mbank[k])
             continue;
         fm1_irq_off();                               /* (the ISR may note another meanwhile) */
         v = ui.mpc[k];
+        b = ui.mbank[k];
+        t = ui.mbank_ms[k];
+        if (!v && (uint32_t)(fm1_ms - t) < MIDI_BANK_SETTLE_MS) {
+            fm1_irq_on();
+            continue;                                /* a Bank alone: let the Program Change that follows arrive */
+        }
         ui.mpc[k] = 0;
+        ui.mbank[k] = 0;
         fm1_irq_on();
-        midi_pc_load(&trk[k], v & 127u);
+        if (b)
+            midi_bank_load(&trk[k], b - 1u, v & 127u);
+        else if (v)
+            midi_pc_load(&trk[k], v & 127u);
         ui.force = 1;
     }
 }
@@ -2113,6 +2131,33 @@ static int set_engine_of(track_t *t, uint32_t ei)
     fm1_irq_on();
     load_end(t);
     return 0;
+}
+
+/* (Skiff) a MIDI Bank Select + Program Change on track t: bank 0..NENG_SHOWN-1 picks the engine at that rank of
+ * ENGINE_ORDER and n its n-th factory preset (the PRESETS order, aliases skipped); MIDI_BANK_USER (P) loads user
+ * preset n. A bank the track may not play, an engine this build has not, or a program past the last: nothing, as a
+ * Program Change alone. The engine and the preset share one undo copy (load_begin/load_end nest). */
+static void midi_bank_load(track_t *t, uint32_t bank, uint32_t n)
+{
+    uint32_t e;
+    if (bank == MIDI_BANK_USER) {                    /* (P) the user presets 1..32, on any track */
+        if (n < UP_SLOTS && up_used(n) && eng_allowed(trk_index(t), up_engine(n)))
+            (void)up_load_to(t, n);                  /* (silent: an empty or refused slot changes nothing) */
+        return;
+    }
+    if (bank >= NENG_SHOWN)
+        return;                                      /* (O in a build without DIGITAL: unused) */
+    e = ENGINE_ORDER[bank];
+    if (!eng_allowed(trk_index(t), e) || n >= preset_shown(e))
+        return;
+    if (t->eng_req % NENGINES == e) {                /* the same engine: just its preset */
+        midi_pc_load(t, n);
+        return;
+    }
+    load_begin(t, UNDO_SOUND);
+    if (!set_engine_of(t, e) && n)                   /* (set_engine_of already loads preset 0) */
+        midi_pc_load(t, n);
+    load_end(t);
 }
 
 static void apply_preset(uint32_t pi) { apply_preset_to(TSEL, pi); }
