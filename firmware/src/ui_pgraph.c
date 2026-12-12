@@ -7,12 +7,12 @@
  * Of the curves of a page the knob just turned's is the bright one (else the biggest amount's), the others MID, a
  * zero one DIM. */
 
-static void pg_text(int32_t x, int32_t base, const char *s, uint16_t fg) { cv_text(x, base - AF_S.asc, &AF_S, s, fg); }
+static __attribute__((noinline)) void pg_text(int32_t x, int32_t base, const char *s, uint16_t fg) { cv_text(x, base - AF_S.asc, &AF_S, s, fg); }
 static void pg_text_r(int32_t xr, int32_t base, const char *s, uint16_t fg)
 {
     cv_text_r(xr, base - AF_S.asc, &AF_S, s, fg, T_SURF);
 }
-static void pg_hline(int32_t x0, int32_t x1, int32_t y, uint16_t c) { cv_rect(x0, y, x1 - x0 + 1, 1, c); }
+static __attribute__((noinline)) void pg_hline(int32_t x0, int32_t x1, int32_t y, uint16_t c) { cv_rect(x0, y, x1 - x0 + 1, 1, c); }
 
 /* DELAY: the dry hit, then an echo every TIME, the first MIX high, each next FEEDBACK lower (fx.c fx_buses), over a
  * bar's beats (TIME longer than a beat: four echoes, over bars) */
@@ -82,7 +82,7 @@ static void graph_delay(uint16_t c)
 static void graph_reverb(uint16_t c)
 {
     static const uint8_t ER[5] = {84, 60, 72, 46, 52};
-    int32_t hall = song.g[G_RTYPE] == 2;
+    int32_t hall = song.g[G_RTYPE] >= 2;
     int32_t i, x, e = 32768, len = (40 + song.g[G_RSIZE] * 144 / 127) * (hall ? 2 : 1), k = 32768 - 98304 / len;
     int32_t dim = 20 + song.g[G_RDAMP] * 60 / 127;   /* % of the tail's height dimmed */
     int32_t amp = cur_page()->graph == GR_FXREV ? TSEL->p[P_REV] : 127, hmax = 84 * amp / 127;   /* ((2.5) FX >
@@ -105,12 +105,10 @@ static void graph_reverb(uint16_t c)
             for (r = 0; r < 6; r++)
                 e = e * k >> 15;
         }
-        if (song.g[G_RTYPE] == 1) {
+        if (song.g[G_RTYPE] == 1)
             for (x = 64; x <= 222; x += 6)
                 cr_ch(x, 17, &AF_S, '~', T_MID);
-            pg_text(12, 17, "SPRING", T_MID);
-        } else
-            pg_text(12, 17, hall ? "HALL" : "ROOM", T_MID);
+        pg_text(12, 17, N_RTYPE[song.g[G_RTYPE]], T_MID);
         return;
     }
     for (i = 0; i < 5; i++) {                        /* ((Skiff phase 9) NEON: lit tubes; QUARK: calorimeter towers) */
@@ -138,12 +136,10 @@ static void graph_reverb(uint16_t c)
         }
         e = e * k >> 15;
     }
-    if (song.g[G_RTYPE] == 1) {
-        pg_text(12, 17, "SPRING", T_MID);
+    pg_text(12, 17, N_RTYPE[song.g[G_RTYPE]], T_MID);
+    if (song.g[G_RTYPE] == 1)
         for (x = 64; x <= 228; x++)
             cv_pset(x, 13 + sine_i((uint32_t)(x - 64) * 0x0D000000u) * 3 / 32768, T_MID);
-    } else
-        pg_text(12, 17, hall ? "HALL" : "ROOM", T_MID);
 }
 
 /* (Skiff phase 9) FLANGER's and PHASER's response at x of 0 .. 216 (low .. high), Q15 (32768: as the dry; up to
@@ -153,33 +149,49 @@ static void graph_reverb(uint16_t c)
 static const int8_t CHO_SKETCH[][13] = {
     [CM_RESO - CM_RESO]      = {0, 0, 1, 2, 5, 13, 31, 13, 5, 2, 1, 0, 0},
     [CM_VOWEL - CM_RESO]     = {0, 1, 5, 26, 9, 4, 4, 8, 31, 10, 3, 1, 0},
-    [CM_TAPE_ECHO - CM_RESO] = {31, 7, 0, 0, 22, 4, 0, 0, 12, 3, 0, 0, 5},
+    [CM_TAPE_ECHO - CM_RESO] = {31, 7, 0, 0, 31, 7, 0, 0, 31, 7, 0, 0, 0},
     [CM_TRANSIENT - CM_RESO] = {0, 0, 0, 31, 20, 13, 8, 5, 3, 2, 1, 0, 0},
     [CM_PALME - CM_RESO]     = {0, 2, 27, 4, 2, 30, 4, 2, 23, 4, 1, 0, 0},
-    [CM_PING_PONG - CM_RESO] = {31, 7, 0, 0, -22, -4, 0, 0, 12, 3, 0, 0, -5},
+    [CM_PING_PONG - CM_RESO] = {31, 7, 0, 0, -31, -7, 0, 0, 31, 7, 0, 0, 0},
     [CM_CLOUDS - CM_RESO]    = {0, 7, 15, 25, 18, 25, 19, 14, 20, 13, 8, 4, 0},
 };
 static const char *const CHO_CAPTION[] = {
-    "THREE MODULATED TAPS",
-    "A TUNED RESONANCE",
-    "TWO VOCAL FORMANTS",
-    "ECHO WITH WOW AND FLUTTER",
-    "ACCENT THE ATTACK",
-    "THREE RESONANT TAPS",
-    "ALTERNATING L/R ECHOES",
-    "OVERLAPPING GRAINS",
+    "THREE MOVING TAPS",
+    "TUNED PEAK",
+    "TWO FORMANTS",
+    "WOW AND FLUTTER",
+    "ATTACK ACCENT",
+    "THREE TUNED TAPS",
+    "MONO SPLIT ECHOES",
+    "GRAIN OVERLAP",
 };
 
 static int32_t pg_cho_resp(uint32_t mode, int32_t x)
 {
     int32_t fb = song.g[G_CFDBK], dp = song.g[G_CDEPTH], v, k, h;
     if (mode >= CM_RESO && mode <= CM_CLOUDS) {
+        int32_t rate = song.g[G_CRATE], gain = 48 + fb / 2;
+        if (mode == CM_RESO || mode == CM_PALME) {
+            x += 32 - rate / 2;
+        } else if (mode == CM_VOWEL || mode == CM_CLOUDS) {
+            int32_t vowel = mode == CM_VOWEL;
+            x = ((x - 108) * (96 + (vowel ? dp / 2 : rate)) >> 7) + (vowel ? 108 : 92 + dp / 4);
+        } else if (mode == CM_TRANSIENT) {
+            gain = (dp + 1) * (fb + 1) >> 7;
+        } else {
+            int32_t tap = DLY_6TH[song.g[G_DTIME]];
+            x = x * 72 / (16 + tap / 2);
+            if (x > 216)
+                x = 216;
+            gain = 97 - x * (127 - song.g[G_DFDBK]) / 288;
+        }
+        x = clamp(x, 0, 216);
         const int8_t *shape = CHO_SKETCH[mode - CM_RESO];
         uint32_t segment = (uint32_t)x / 18u;
         int32_t a = shape[segment], r = x - (int32_t)segment * 18;
         int32_t b = shape[segment < 12u ? segment + 1u : segment];
-        int32_t height = (a * 18 + (b - a) * r) * (48 + dp / 2);
-        return mode == CM_PING_PONG ? 32768 + height / 2 : height;
+        int32_t height = (a * 18 + (b - a) * r) * gain;
+        return mode == CM_PING_PONG ? 32768 + (height >> 1) : height;
     }
     if (mode == 1u) {
         uint32_t n = 4u + (uint32_t)dp * 6u / 127u;
