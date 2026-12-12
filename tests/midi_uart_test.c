@@ -152,19 +152,20 @@ int main(void)
         bad += (uint32_t)check("uart: channels 1, 2, 3, 10, 16 -> USB-MIDI packets", ok);
     }
     {   /* (2.2) THRU: what the jack brings in, out over USB too (channel messages, the clock, Song Position) */
-        static const uint8_t thru[] = {0x90, 60, 100, 0xF8, 0xF2, 4, 0, 0xF0, 1, 0xF7};
+        static const uint8_t thru[] = {0x90, 60, 100, 0xF8, 0xF2, 4, 0, 0xC0, 2, 0xF0, 1, 0xF7};
         uint32_t ok;
         usb.config = 1;
         mo_w = mo_r = 0;
         for (i = 0; i < sizeof thru; i++)
             um_byte(thru[i]);
         ok = mo_w == 0u;                              /* (THRU OFF, the default: nothing) */
-        host_mset[32u * 15u + 17u] = MO_THRU_ON;
+        host_mset[32u * 15u + 17u] = MO_THRU_ON | MIDI_PC_OFF;
         for (i = 0; i < sizeof thru; i++)
             um_byte(thru[i]);
-        ok &= mo_w == 3u && midi_out_q[0] == 0x643C9009u && midi_out_q[1] == 0x0000F80Fu && midi_out_q[2] == 0x0004F203u;
+        ok &= mo_w == 4u && midi_out_q[0] == 0x643C9009u && midi_out_q[1] == 0x0000F80Fu &&
+              midi_out_q[2] == 0x0004F203u && midi_out_q[3] == 0x0002C00Cu;
         host_mset[32u * 15u + 17u] = 0;
-        bad += (uint32_t)check("(2.2) uart THRU: a note, the clock, Song Position out to USB (no SysEx); OFF: none", ok);
+        bad += (uint32_t)check("uart THRU forwards notes, clock, Song Position and locally disabled Program Change", ok);
         usb.config = 0;
         mo_w = mo_r = 0;
     }

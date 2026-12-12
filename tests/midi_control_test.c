@@ -25,9 +25,46 @@ static int gate_note(const track_t *t, uint32_t note)
     for (uint32_t i = 0; i < NVOICE; i++) if (t->v[i].active && t->v[i].gate && t->v[i].note == note) return 1;
     return 0;
 }
+static int program_change_filter_test(void)
+{
+    int bad = 0;
+    track_t *t = &trk[0];
+    midi_test_reset();
+    uint32_t engine = t->eng_req;
+    queued(0xC0, 1, 0, 1);
+    frame();
+    bad += check("Program Change defaults to ON and loads the USB program", t->preset == 1u &&
+                 str_eq(menu_vname(MI_PC, menu_get(MI_PC)), "ON"));
+
+    menu_put(MI_PC, menu_step(MI_PC, -1));
+    queued(0xB0, 0, 2, 1);                            /* Bank Select MSB/LSB from a sequencer */
+    queued(0xB0, 32, 0, 1);
+    fm1_ms += 25;
+    frame();
+    queued(0xC0, 0, 0, 1);                           /* USB */
+    um_byte(0xC0); um_byte(2);                        /* TRS */
+    events_block(CTL);
+    queued(0x90, 64, 100, 1);
+    queued(0xB0, 1, 75, 2);
+    frame();
+    bad += check("Program Change OFF keeps the preset through USB and TRS while notes and CCs play",
+                 str_eq(menu_vname(MI_PC, menu_get(MI_PC)), "OFF") && t->eng_req == engine && t->preset == 1u &&
+                 gate_note(t, 64) && t->mw == 75u);
+    queued(0x80, 64, 0, 1);
+    queued(0xC0, 0, 0, 1);                           /* enabling before the next frame must not replay it */
+    menu_put(MI_PC, menu_step(MI_PC, 1));
+    frame();
+    bad += check("Turning Program Change back on keeps the sound until another program arrives",
+                 t->preset == 1u && !gate_note(t, 64));
+    um_byte(0xC0); um_byte(2);
+    events_block(CTL);
+    frame();
+    return bad + check("TRS Program Change loads again when enabled", t->preset == 2u);
+}
 static int controls_test(void)
 {
-    int bad = 0; midi_test_reset(); track_t *t = &trk[0];
+    int bad = program_change_filter_test();
+    midi_test_reset(); track_t *t = &trk[0];
     queued(0xE0, 127, 127, 1);
     bad += check("USB maximum bend is exactly the default +2 semitones", midi_bend_target[0] == 512);
     queued(0xE0, 0, 0, 1);

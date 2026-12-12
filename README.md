@@ -684,7 +684,7 @@ and BREAK 1.1's own break.
 Hold **HOME** and let it go for the menu. It is in five tabs: **DISPLAY** (THEME, PLAYHEAD, LARGE, ANIM, LEDS,
 SCREEN OFF, HINTS), **CONTROL** (HOLD, KNOB ACCEL, BPM LOCK, SCALE LEDS, STEP PREVIEW, RETURN, KEEP SENDS), **AUDIO** (SPEAKER EQ,
 USB LEVEL, CLICK, CLICK LEVEL, COUNT-IN, TUNE, SYNC OUT, SYNC PPQN, SYNC INVERT), **SYSTEM** (RESTORE LAST, CPU, CPU CLOCK, HARDWARE CALIBRATION, RESET
-SETTINGS, ABOUT) and **MIDI** (CLOCK, CLOCK OUT, MIDI IN, AUTO CHANNEL, T1–T6 CHANNEL, NOTES OUT, CC OUT, THRU, REMOTE,
+SETTINGS, ABOUT) and **MIDI** (CLOCK, CLOCK OUT, MIDI IN, AUTO CHANNEL, T1–T6 CHANNEL, PROGRAM CHANGE, NOTES OUT, CC OUT, THRU, REMOTE,
 MIDI LEARN, LEARN CLEAR); a tab of more than six rows scrolls.
 ALGORITHM or SELECT moves between the tabs and PRESETS through the rows of one; any of KNOB 1–4, or OCT+ / OCT−,
 changes the value (OCT+ opens HARDWARE CALIBRATION and ABOUT, starts MIDI LEARN and clears what it learned); press
@@ -731,6 +731,9 @@ every setting back as a new unit has it. The web editor's Settings tab reads and
 - **CLOCK OUT** (MIDI, 2.2): ON (default) or OFF: with CLOCK INT, MIDI clock out over USB (and the SMK-37's TRS jack),
   24 a beat on the sequencer's own 1/16 grid, while stopped too; Start when the sequencer starts (after a count-in),
   Stop when it stops. With CLOCK USB or TRS none: the clock is someone else's
+- **PROGRAM CHANGE** (MIDI) is ON by default. Set it to OFF to keep the presets you picked on Skiff when an external
+  sequencer selects instruments. This applies to every track. Notes and controllers still play, and THRU still forwards
+  the original messages. The setting is saved on the unit.
 - **AUTO CHANNEL** (MIDI, 2.2): OFF (default) or CH 1–16: that channel plays the selected track, so a keyboard follows
   ALGORITHM while the tracks keep their own channels; it wins over a track set to the same channel
 - **T1–T6 CHANNEL** (MIDI, 1.3): the channel each track hears and plays out on, CH 1–16 (CH 1–6 by default); two
@@ -819,7 +822,7 @@ every setting back as a new unit has it. The web editor's Settings tab reads and
 
 One USB MIDI port (named "Felucca", as the firmware Skiff comes from), class compliant, and on the FM-1 a TRS MIDI IN
 jack (the SMK-37's TRS jack is MIDI OUT). The channels are MENU › MIDI's: track *n* on channel *n* unless T*n* CHANNEL
-says otherwise.
+says otherwise. Switch off MENU › MIDI › PROGRAM CHANGE to keep the current sound on every track.
 
 | Message | In | Out |
 |---|---|---|
