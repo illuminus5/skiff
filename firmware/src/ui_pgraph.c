@@ -151,31 +151,30 @@ static void graph_reverb(uint16_t c)
  * notches of its four stages, DEPTH wider, FEEDBACK a peak beside each */
 /* Sketches of the effect, across time or frequency as the caption describes. */
 static const int8_t CHO_SKETCH[][13] = {
-    [CM_ENSEMBLE - CM_ENSEMBLE]  = {0, 0, 0, 25, 5, 0, 31, 5, 0, 22, 5, 0, 0},
-    [CM_RESO - CM_ENSEMBLE]      = {0, 0, 1, 2, 5, 13, 31, 13, 5, 2, 1, 0, 0},
-    [CM_VOWEL - CM_ENSEMBLE]     = {0, 1, 5, 26, 9, 4, 4, 8, 31, 10, 3, 1, 0},
-    [CM_TAPE_ECHO - CM_ENSEMBLE] = {31, 7, 0, 0, 22, 4, 0, 0, 12, 3, 0, 0, 5},
-    [CM_TRANSIENT - CM_ENSEMBLE] = {0, 0, 0, 31, 20, 13, 8, 5, 3, 2, 1, 0, 0},
-    [CM_PALME - CM_ENSEMBLE]     = {0, 2, 27, 4, 2, 30, 4, 2, 23, 4, 1, 0, 0},
-    [CM_PING_PONG - CM_ENSEMBLE] = {31, 7, 0, 0, -22, -4, 0, 0, 12, 3, 0, 0, -5},
-    [CM_CLOUDS - CM_ENSEMBLE]    = {0, 7, 15, 25, 18, 25, 19, 14, 20, 13, 8, 4, 0},
+    [CM_RESO - CM_RESO]      = {0, 0, 1, 2, 5, 13, 31, 13, 5, 2, 1, 0, 0},
+    [CM_VOWEL - CM_RESO]     = {0, 1, 5, 26, 9, 4, 4, 8, 31, 10, 3, 1, 0},
+    [CM_TAPE_ECHO - CM_RESO] = {31, 7, 0, 0, 22, 4, 0, 0, 12, 3, 0, 0, 5},
+    [CM_TRANSIENT - CM_RESO] = {0, 0, 0, 31, 20, 13, 8, 5, 3, 2, 1, 0, 0},
+    [CM_PALME - CM_RESO]     = {0, 2, 27, 4, 2, 30, 4, 2, 23, 4, 1, 0, 0},
+    [CM_PING_PONG - CM_RESO] = {31, 7, 0, 0, -22, -4, 0, 0, 12, 3, 0, 0, -5},
+    [CM_CLOUDS - CM_RESO]    = {0, 7, 15, 25, 18, 25, 19, 14, 20, 13, 8, 4, 0},
 };
 static const char *const CHO_CAPTION[] = {
     "THREE MODULATED TAPS",
     "A TUNED RESONANCE",
     "TWO VOCAL FORMANTS",
-    "REPEATS WITH WOW AND FLUTTER",
+    "ECHO WITH WOW AND FLUTTER",
     "ACCENT THE ATTACK",
     "THREE RESONANT TAPS",
-    "ECHOES ACROSS LEFT AND RIGHT",
+    "ALTERNATING L/R ECHOES",
     "OVERLAPPING GRAINS",
 };
 
 static int32_t pg_cho_resp(uint32_t mode, int32_t x)
 {
     int32_t fb = song.g[G_CFDBK], dp = song.g[G_CDEPTH], v, k, h;
-    if (mode >= CM_ENSEMBLE && mode <= CM_CLOUDS) {
-        const int8_t *shape = CHO_SKETCH[mode - CM_ENSEMBLE];
+    if (mode >= CM_RESO && mode <= CM_CLOUDS) {
+        const int8_t *shape = CHO_SKETCH[mode - CM_RESO];
         uint32_t segment = (uint32_t)x / 18u;
         int32_t a = shape[segment], r = x - (int32_t)segment * 18;
         int32_t b = shape[segment < 12u ? segment + 1u : segment];
@@ -205,7 +204,19 @@ static void graph_chorus(uint16_t c)
     uint32_t inc = (0xFFFFFFFFu / 216u) * (uint32_t)(1 + song.g[G_CRATE] * 5 / 127), mode = (uint32_t)song.g[G_CMODE];
     const char *caption = mode >= CM_ENSEMBLE && mode <= CM_CLOUDS
         ? CHO_CAPTION[mode - CM_ENSEMBLE] : "DRY AND ITS DRIFTING COPY";
-    int sketch = mode >= CM_ENSEMBLE && mode <= CM_CLOUDS;
+    if (mode == CM_ENSEMBLE) {
+        /* Read the real LFO phase so the three delay taps move with their rate. */
+        uint32_t phase = ui_prefs & PREF_ANIM_OFF ? 0u : fx.cho_ph;
+        pg_hline(12, 228, 113, T_LINE);
+        for (x = 0; x < 3; ++x) {
+            int32_t tap = 48 + x * 72 + (sine_i(phase) * a >> 16);
+            cv_rect(tap - 1, 65, 3, 48, c);
+            phase += 0x55555555u;
+        }
+        pg_text(12, 16, caption, T_MID);
+        return;
+    }
+    int sketch = mode >= CM_RESO && mode <= CM_CLOUDS;
     if (mode == CM_FLANGER || mode == CM_PHASER || sketch) {
         if (ux.crypt) {                              /* (CRYPT: ASCII art over its shade, 37 columns of 9 lines, a skull on
                                                       * its highest peak) */
