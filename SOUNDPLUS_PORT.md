@@ -13,7 +13,7 @@ cc -O2 -w -Ibuild/gen -Ifirmware/src tests/soundplus_modes_test.c -lm -o build/s
 build/soundplus_modes_test
 ```
 
-The focused DSP test passed. The unmodified regression thresholds accepted all 208 golden hashes and reported five CPU overruns on Apple Silicon. A comparison with clean Skiff 2.8 reproduced the same five entries and flagged one additional stock ANALOG preset. The Skiff 2.8 stereo-delay tests passed. The project exchange probe imported a Sound+ SKF3 fixture and a Skiff 2.8 SKF4 fixture, then exported SKF4 for stock 2.8 to read. The fixture covers the project name, track selection, tempo, basic sound parameters and a list entry.
+The focused DSP test passed with address and undefined-behavior sanitizers. All 176 stock golden hashes matched, and 32 new preset hashes were recorded. The unmodified host CPU thresholds reported five overruns on Apple Silicon. Clean Skiff 2.8 reproduced those five entries and flagged one additional stock ANALOG preset. All 44 dual-core scenes matched across every tested split, and the Skiff 2.8 stereo-delay tests passed. The browser editor's descriptor and preset tables matched the firmware. The project exchange probe imported a Sound+ SKF3 fixture and a Skiff 2.8 SKF4 fixture, then exported SKF4 for stock 2.8 to read. The fixture covers the project name, track selection, tempo, basic sound parameters and a list entry.
 
 ## FM-1 app slot
 
@@ -23,4 +23,6 @@ The focused DSP test passed. The unmodified regression thresholds accepted all 2
 | 44.1 kHz USB | 2,632 bytes |
 | 44.1 kHz USB and editor screen casting disabled | 1,268 bytes |
 
-These builds used the existing Sound+ Colima profile. They still used the Skiff 2.8 stereo USB path. The eight-channel route port requires additional flash and target timing verification. The app slot remains 581,564 bytes. No hardware was flashed.
+The reduced diagnostic target uses `FELUCCA_UAC_48K=0 FELUCCA_CAST=0 FELUCCA_ICONS=0 ./build.sh`. It linked at 580,176 bytes, leaving 1,388 bytes of the 581,564-byte app slot. It uses stereo USB. The eight-channel route port still requires flash and timing verification.
+
+On that configuration, the disassembly check passed TIMER5 at a cost of 22,579 (limit 23,185) and flagged ALNK0 at 20,680 (limit 1,392). Clean 2.8 with the same flags scored 21,009 and 1,356 respectively. These are static estimates from the existing test. No hardware was flashed.
