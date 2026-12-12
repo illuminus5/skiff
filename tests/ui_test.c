@@ -1237,6 +1237,26 @@ static int test_grid(void)
     turn(EN_K4, -6);
     ok &= t->step[2].vel == 90u;                         /* (from 96, a hit's) */
     bad += check("(2.0) PRESETS the step, KNOB 1 LANE, 2 HIT on / off, 3 ACC (an accent adds the hit), 4 VELOCITY", ok);
+    go_page(GR_FEEL);
+    turn(EN_K1, -1000);
+    go_page(GR_ROLL);
+    turn(EN_K4, 1);
+    ok = ui.cursor == 2u && t->step[2].time == ST_REST && t->step[2].hit == 1u << DV_CLAP &&
+         t->step[2].vel == 90u && sel_vel_first(t, 1) == NSTEP;
+    grid_hit(t, 3, DV_CLAP, 1);
+    grid_hit(t, 3, DV_KICK, 1);
+    grid_hit(t, 3, DV_CLAP, 0);
+    nsel.a1 = 4;
+    turn(EN_K4, 1);
+    ok &= sel_vel_first(t, 1) == 3u && t->step[2].vel == 90u &&
+          t->step[3].hit == 1u << DV_KICK && t->step[3].vel > 96u;
+    sel_drop();
+    step_clear(&t->step[3]);
+    go_page(GR_FEEL);
+    turn(EN_K1, 100);
+    go_page(GR_ROLL);
+    ok &= t->step[2].time == ST_NOTE && sel_vel_first(t, 1) == 2u && t->step[2].vel == 90u;
+    bad += check("DRUM velocity skips CHANCE OFF steps, edits remaining hits, and is available again after unmuting", ok);
     song.rec = 1u << song.sel;                       /* (U2: armed, step entry) */
     press(B_EDIT);
     song.rec = 0;

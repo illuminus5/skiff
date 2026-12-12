@@ -1098,7 +1098,7 @@ static void draw_columns(void)
                                                          * HIT ACC, the selection's VELOCITY */
         const step_t *st = &TSEL->step[ui.cursor];
         uint32_t b = 1u << ui.lane, on = (step_lanes(st) & b) != 0u, ac = (step_accents(st) & b) != 0u;
-        uint32_t f = sel_first(TSEL);
+        uint32_t f = sel_vel_first(TSEL, 1);             /* (Skiff) empty and CHANCE OFF steps have no velocity card */
         draw_column(0, "LANE", drum_lane_name(TSEL, ui.lane), "", VR_LIVE, -1, ICON_AUTO);
         draw_column(1, "HIT", on ? "ON" : "--", "", on ? VR_LIVE : VR_DIM, -1, ICON_AUTO);
         draw_column(2, "ACC", ac ? "ON" : "--", "", ac ? VR_LIVE : VR_DIM, -1, ICON_AUTO);
