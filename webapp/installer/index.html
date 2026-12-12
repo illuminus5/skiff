@@ -1104,7 +1104,7 @@ applyLang();
 const sayK = (k, arg = "") => { lastKey = k; lastArg = arg; $("status").textContent = t(k) + arg; };
 const say = (txt) => { lastKey = null; $("status").textContent = txt; };
 const log = (t) => { $("log").textContent += t + "\n"; };
-const meta = {"version": "2.7.2", "product": "FM-1_727", "pkg": "../../firmware/skiff-2.7.2.fwsc", "packages": [{"product": "FM-1_727", "pkg": "../../firmware/skiff-2.7.2.fwsc"}, {"product": "SMK-37 Elite_727", "pkg": "../../firmware/skiff-2.7.2-smk37-elite.fwsc"}, {"product": "MKE-P37_727", "pkg": "../../firmware/skiff-2.7.2-smk37-mke.fwsc"}, {"product": "STARRYKEY37 PLAY_727", "pkg": "../../firmware/skiff-2.7.2-smk37-starry.fwsc"}, {"product": "SMK-37 Pro_727", "pkg": "../../firmware/skiff-2.7.2-smk37.fwsc"}]};
+const meta = {"version": "2.8", "product": "FM-1_728", "pkg": "../../firmware/skiff-2.8.fwsc", "packages": [{"product": "FM-1_728", "pkg": "../../firmware/skiff-2.8.fwsc"}, {"product": "SMK-37 Pro_728", "pkg": "../../firmware/skiff-2.8-smk37.fwsc"}, {"product": "SMK-37 Elite_728", "pkg": "../../firmware/skiff-2.8-smk37-elite.fwsc"}, {"product": "MKE-P37_728", "pkg": "../../firmware/skiff-2.8-smk37-mke.fwsc"}, {"product": "STARRYKEY37 PLAY_728", "pkg": "../../firmware/skiff-2.8-smk37-starry.fwsc"}]};
 // one package per model ({ product, pkg }); a site made before the SMK builds carries only product + pkg
 const packages = meta.packages || [{ product: meta.product, pkg: meta.pkg }];
 const images = new Map();             // product -> logical image, loaded on first use

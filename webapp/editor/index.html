@@ -143,7 +143,11 @@
   .smp button.go { background: var(--fg); color: var(--bg); margin: 8px 0 4px; }
   footer { margin-top: 24px; font-size: 11px; color: var(--dim); }
   .row.pushed .v { font-weight: 600; }
-  .row.modrow { grid-template-columns: 16px 1fr 1fr 1fr 52px; }
+  /* MOD's slot: its number, SRC as wide as its longest name, DST the rest (an engine's E1..E8 by its label: FEEDBACK),
+     AMT's slider and value on a line under them (one line of five cut OFF to OF in a 250 px column) */
+  .row.modrow { grid-template-columns: 16px max-content minmax(0, 1fr); row-gap: 3px; }
+  .row.modrow .modamt { grid-column: 2 / -1; display: grid; grid-template-columns: minmax(0, 1fr) 52px; gap: 6px;
+    align-items: center; }
   /* librarian: local library and the device's user bank side by side, stacked on a phone */
   .libcols { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr)); gap: 8px 24px; margin-top: 6px; }
   .libcols > div { min-width: 0; }
@@ -264,6 +268,7 @@
   #scr-svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
   #scr-screen { position: absolute; inset: 0; width: 100%; height: 100%; background: black;
                 image-rendering: pixelated; border-radius: 6px; cursor: zoom-in; }
+  #scr-screen.hi { image-rendering: auto; }       /* (the high-res picture, scrDrawHi: scaled down smoothly) */
   #scr-dev.ctl #scr-screen { inset: auto; border-radius: 0; cursor: default; }
   #scr-wrap:fullscreen { background: black; }
   #scr-wrap:fullscreen #scr-dev { width: min(100vw, calc(100vh * var(--ar))); }
@@ -469,6 +474,7 @@
         <button id="reloadsteps" data-t="reload" data-ic="control_arrow_loop"></button>
         <button id="clearseq" data-t="clearSeq" data-ic="symbol_trash"></button></p>
       <p class="dim" id="sqhelp"></p>
+      <p class="dim" data-t="savedHelp"></p>
       <div class="sq" id="sq"></div>
       <div class="sq-insp" id="sqinsp"></div>
       <details class="sqlist"><summary data-t="sqList"></summary>
@@ -485,6 +491,7 @@
 
   <section class="panel" id="p-song" data-tab="song" data-dev hidden>
     <p class="dim" data-t="sgHelp"></p>
+    <p class="dim" data-t="savedHelp"></p>
     <div class="group" id="sg-lists" hidden>
       <h2 data-t="sgLists" data-ic="control_arrow_loop"></h2>
       <p class="bar"><label><span data-t="sgSong"></span> <select id="sgsong"><option value="0">OFF</option>
@@ -565,6 +572,8 @@
           <p class="bar">
             <button id="bkrefresh" data-t="reload" data-ic="control_arrow_loop"></button>
             <button id="bkexport" data-t="exportBank" data-ic="symbol_download"></button>
+            <button id="bkimport" data-t="importBank" data-ic="symbol_upload"></button>
+            <input type="file" id="bkfile" accept=".json,application/json" hidden>
             <span class="dim" data-t="dndHelp"></span>
           </p>
         </div>
@@ -921,10 +930,12 @@ const parse = {
   },
   [CMD.KIT_PUT](a) { return parse[CMD.KIT_GET](a); },
   /* (Skiff W3) TRANSPORT: rc, playing, counting in, the request the audio has yet to take (1 start, 2 stop, 3 restart),
-     the armed tracks (a bit each), the selected track */
+     the armed tracks (a bit each), the selected track; (2.7.3, #186) saved: 0 yes, 1 not yet, 2 RESTORE LAST OFF
+     (-1: firmware before it) */
   [CMD.TRANSPORT](a) {
     const r = new Reader(a);
-    return { rc: r.b(), playing: !!r.b(), counting: !!r.b(), pending: r.b(), rec: r.b(), sel: r.b() };
+    return { rc: r.b(), playing: !!r.b(), counting: !!r.b(), pending: r.b(), rec: r.b(), sel: r.b(),
+      saved: r.i < a.length ? r.b() : -1 };
   },
   /* (Skiff W3) PROJ_NAME: op, rc (0 done, 1 refused, 2 failed), the music's slot (-1: none), changed since, its name,
      each slot: used, its name */
@@ -1887,7 +1898,38 @@ const bank = {
   async store(rq, slot, name) { return parse[CMD.UP_STORE](await rq(req.upStore(slot, name), FLASH_OPT)).rc; },
   async load(rq, slot) { return parse[CMD.UP_LOAD](await rq(req.upLoad(slot), { timeout: 1000 })).rc; },
   async erase(rq, slot) { return parse[CMD.UP_ERASE](await rq(req.upErase(slot), FLASH_OPT)).rc; },
+  /* (2.8, #185 Import bank) bankPlan's writes, then its erases, in slot order; stops at the first failure.
+     -> {written, erased, rc, slot (the failed one)} */
+  async restore(rq, info, plan, progress) {
+    let written = 0, erased = 0;
+    for (const { slot, pt } of plan.entries) {
+      if (progress) progress(slot);
+      const rc = await bank.put(rq, slot, pt, info);
+      if (rc) return { written, erased, rc, slot };
+      written++;
+    }
+    for (const slot of plan.erase) {
+      if (progress) progress(slot);
+      const rc = await bank.erase(rq, slot);
+      if (rc) return { written, erased, rc, slot };
+      erased++;
+    }
+    return { written, erased, rc: 0 };
+  },
 };
+/* (2.8, #185 Import bank) a bank file (Export bank) back into its own slots. obj: the file, patches: readLibraryFile's
+   of it, slots: the device's (UP_LIST), fits(p): this device takes p, form(p): p as bank.put takes it. -> {entries
+   [{slot, pt}] to write, erase [slots used now that the file does not name: they were empty in the export], skip
+   [slots the file names that this device cannot take: left as they are]}, or null: not a bank file with slots */
+function bankPlan(obj, patches, slots, fits, form) {
+  const named = new Set((obj && Array.isArray(obj.patches) ? obj.patches : []).map((x) => x && x.slot).filter(Number.isInteger));
+  if (!obj || obj.kind !== "bank" || !named.size) return null;
+  const by = new Map();                              /* (one per slot: a file that names a slot twice, the last) */
+  for (const p of patches) if (Number.isInteger(p.slot) && p.slot >= 0 && p.slot < slots.length && fits(p)) by.set(p.slot, form(p));
+  const entries = [...by].sort((a, b) => a[0] - b[0]).map(([slot, pt]) => ({ slot, pt }));
+  return { entries, erase: slots.filter((x) => x.used && !named.has(x.slot)).map((x) => x.slot),
+    skip: [...named].filter((n) => !by.has(n)).sort((a, b) => a - b) };
+}
 
 /* the current sound: DUMP + the first 16 steps */
 async function capturePatch(rq, info, name) {
@@ -1928,6 +1970,15 @@ const P_STRUM = [138, 139];         /* (2.5, P_COUNT 148, P_E0 140) core.h P_STR
                                      DIR, the track's */
 const trackOwn = (i, pe0) => TRACK_OWN.has(i) || (pe0 >= 83 && P_CHORD.includes(i)) || (pe0 >= 92 && i === P_DIR) ||
   (pe0 >= 95 && P_DUCK.includes(i)) || (pe0 >= 138 && P_FOLLOW.includes(i)) || (pe0 >= 140 && P_STRUM.includes(i));
+/* a parameter's row label: a DRUM lane's PAN, TUNE or DECAY (all eight say just that) by its drum, the LANES row's own
+   label (KICK .. BELL), from the firmware that has them on */
+function rowLabel(pdesc, pe0, id) {
+  for (const [ids, from] of [[P_LPAN, 135], [P_LTUNE, 117], [P_LDECAY, 117]]) {
+    const k = ids.indexOf(id);
+    if (k >= 0 && pe0 >= from && pdesc[P_LANES[k]]) return pdesc[P_LANES[k]].label;
+  }
+  return pdesc[id].label;
+}
 /* play a patch without writing flash, as UP_LOAD would load it: the sound only. SET the engine (G_ENGSEL:
    engine defaults and its first preset), then every instrument parameter that differs, except the track's
    own (TRACK_OWN). The steps are never touched. The device keeps a copy of the sound from before (SAVE held
@@ -2996,6 +3047,7 @@ function makeMockDevice(opt = {}) {
         else if (a[0] === 1 || a[0] === 3) st.playing = true;
         else if (a[0] === 2) { st.playing = false; landStaged(); }   /* (stopped: what is staged comes in) */
         [0, +st.playing, 0, 0, st.rec, st.sel].forEach(b);
+        if (!opt.noSaved) b(+st.playing);          /* ((2.7.3) saved: the mock's flash keeps up, but never while playing) */
         break;
       }
       case CMD.PROJ_NAME: {                    /* (Skiff W3) editor_project.c: SAVE AS, RENAME (the transport stopped first) */
@@ -3531,6 +3583,52 @@ function devicePresetRows(info, names, preferences) {
     .filter((row) => !preferences.state.filter || row.favorite);
 }
 
+/* the Sound tab's grouped layout (buildGroups): which firmware it fits, and for a firmware's P_E0 and the track's engine
+   each group's pages of parameter ids (s 0 a track's, 1 a global); parameter ids firmware/src/core.h */
+const EXPECT = { pcount: 91, gcount: 27, pe0: 83 };
+/* the released layouts, P_COUNT and P_E0 (the chord keys P_COUNT 91, P_E0 83; without them 89, 81; the FM operator ENVs
+   too 69, 61; the matrix, firmware 1.0, 57, 49), and from 2.1's P_E0 138 every firmware on: what a newer one adds the
+   layout doesn't place shows at the end (layoutExtra), so a new parameter never drops the layout for the plain list */
+const LAYOUT_TOP = { pe0: 140, gcount: 28 };   /* (2.5) the newest the layout places all of: P_COUNT 148, G_COUNT 28 */
+const knownLayout = (info) => info.gcount >= EXPECT.gcount && info.pcount === info.pe0 + 8 && (info.pe0 >= 138 ||
+  [[143, 135], [135, 127], [125, 117], [103, 95], [100, 92], [99, 91], [91, 83], [89, 81], [69, 61], [57, 49]].some(([c, e]) =>
+    info.pcount === c && info.pe0 === e));
+/* what a newer firmware adds that LAYOUT doesn't place: its track values from 140 to its P_E0, its globals from 28 */
+const layoutExtra = (info) => ({
+  p: Array.from({ length: Math.max(0, info.pe0 - LAYOUT_TOP.pe0) }, (_, i) => LAYOUT_TOP.pe0 + i),
+  g: Array.from({ length: Math.max(0, info.gcount - LAYOUT_TOP.gcount) }, (_, i) => LAYOUT_TOP.gcount + i) });
+const LAYOUT = (pe0, eng = "") => [
+  { t: "ENV", pages: [["ENV", 0, [1, 2, 3, 4]], ["ENV DEST", 0, pe0 >= 127 ? [5, 6, 7, P_ESYNC] : [5, 6, 7]],   /* ((Skiff W5) P_ED_FX,
+                                                    8: nothing reads it; (1.3) ENV SYNC) */
+    ...(pe0 >= 117 ? [["ENV 2", 0, P_ENV2]] : [])] },   /* ((Skiff phase 9) ENV 2: the MOD matrix's ENV2) */
+  { t: "LFO", pages: [["LFO", 0, [9, 10, 11, 12]], ...(pe0 >= 127 ? [["LFO 2", 0, P_LFO2]] : []), ["LFO DEST", 0, [13, 14, 15, 16]]] },
+  ...(pe0 >= 61 ? [{ t: "MOD", mod: 49 }] : []),   /* the matrix: P_M1SRC 49 .. P_M4AMT 60, one row per slot */
+  { t: "EDIT", engine: true, pages: [["EDIT 1", 0, [pe0, pe0 + 1, pe0 + 2, pe0 + 3]], ["EDIT 2", 0, [pe0 + 4, pe0 + 5, pe0 + 6, pe0 + 7]],
+    ...(pe0 >= 91 && ["DRUM", "DRUM-X"].includes(eng) ? [["LANES", 0, P_LANES.slice(0, 4)], ["LANES 2", 0, P_LANES.slice(4)]] : []),   /* lane levels 83..90 */
+    ...(pe0 >= 135 && ["DRUM", "DRUM-X"].includes(eng) ? [["PAN", 0, P_LPAN.slice(0, 4)], ["PAN 2", 0, P_LPAN.slice(4)]] : []),   /* ((2.0, #36)) */
+    ...(pe0 >= 117 && eng === "DRUM" ? [["TUNE", 0, P_LTUNE.slice(0, 4)], ["TUNE 2", 0, P_LTUNE.slice(4)],   /* ((Skiff phase 9) */
+      ["DECAY", 0, P_LDECAY.slice(0, 4)], ["DECAY 2", 0, P_LDECAY.slice(4)]] : [])] },
+  ...(pe0 >= 81 && eng === "DIGITAL" ? [{ t: "OP ENV", pages: [   /* P_FM1_ATK 61: ATK DEC SUS REL LVL per operator (a
+                                                    FELUCCA_FM4=1 firmware only: DIGITAL retired, its engine is "-") */
+    ...[0, 1, 2, 3].map((k) => [`OP${k + 1}`, 0, [61 + 5 * k, 62 + 5 * k, 63 + 5 * k, 64 + 5 * k]]),
+    ["OP LVL", 0, [65, 70, 75, 80]]] }] : []),
+  { t: "VOICE", pages: [["LEVEL", 0, [0]], ["VOICE", 0, [37, 38, 41, 42]], ["VOICE 2", 0, [43, 44, 39, 40]],
+    ...(pe0 >= 127 ? [["SPREAD", 0, [P_SPRD]]] : [])] },   /* ((1.3) the voices left and right of PAN) */
+  { t: "FX", pages: [["FX", 0, pe0 >= 117 ? [34, 35, 36] : [33, 34, 35, 36]],   /* (DIST: DRIVE's from 1.3) */
+    ...(pe0 >= 117 ? [["DRIVE", 0, [33, ...P_DRIVE]]] : []),
+    ...(pe0 >= 127 ? [["INSERT", 0, P_INSERT], ["MIX", 0, [P_IMIX]]] : []),   /* ((1.3) the track's INSERT; (2.5) its MIX
+                                                    on the device: INSERT's PRESETS, INSERT 2 before) */
+    ["SLICER", 0, [45, 46, 47, 48]], ...(pe0 >= 95 ? [["DUCK", 0, P_DUCK]] : []), ["DLY", 1, [4, 5, 6, 7, 27]], ["REVERB", 1, [24, 8, 9]], ["CHORUS", 1, pe0 >= 117 ? [10, 11, 25, 26] : [10, 11]]] },   /* G_RTYPE 24: ROOM / SPRING */
+  { t: "SCALE", pages: [["SCALE", 0, [25, 26, 27, 28]],
+    ...(pe0 >= 83 ? [["CHORD", 0, pe0 >= 140 ? [...P_CHORD, ...P_STRUM] : P_CHORD]] : []),   /* CHRD VOIC 81, 82; (2.5)
+                                                    STRUM DIR 138, 139 */
+    ...(pe0 >= 138 ? [["FOLLOW", 0, P_FOLLOW]] : [])] },   /* ((2.1) FOLLOW MODE NOTE 135..137) */
+  { t: "ARP", pages: [["ARP", 0, [17, 18, 19, 20]], ["ARP 2", 0, [21, 22, 23, 24]]] },
+  { t: "SEQ PATTERN", tab: "seqgroups", pages: [["PATTERN", 0, [29, 30, 31, 32]], ...(pe0 >= 92 ? [["PLAY", 0, [P_DIR]]] : [])] },
+  { t: "GLOBAL", tab: "setgroups", pages: [["GLOBAL", 1, [0, 1, 2, 3]], ["SYSTEM", 1, [14]]] },   /* G_ROUTE: MIDI IN */
+];
+/* globals that are actions or placeholders on the device: buttons instead, or hidden */
+const G_SKIP = new Set(["SLOT", "NAME", "LOAD", "SAVE", "ENG", "SET", "CLRSQ", "INIT", "MIDI", "SYNC", "CPU", "CLK"]);
 /*PROTO-END*/
 
 /* ===================================================================== UI === */
@@ -3666,6 +3764,8 @@ const TEXT = {
     noName: "（名前なし）", projNow: "現在", projChanged: "保存後に変更あり",
     projRefused: "本体が受け付けませんでした（空のスロット、またはパターンがいっぱい）", projFailed: "本体での保存に失敗しました",
     play: "再生", stop: "停止", playTitle: "再生（Shift+クリック: 頭から）", playing: "再生中", stopped: "停止中", countIn: "カウントイン",
+    savedOn: "本体に保存済み", notSaved: "まだ保存されていません", restoreOff: "RESTORE LAST が OFF",
+    savedHelp: "変更は、演奏を止めて音が鳴り終わり、2 秒間なにも触れないでいると、本体が自動で保存します（20 秒に 1 回まで）。電源を切る前に、上の表示が「本体に保存済み」になるのを待つか、プロジェクトタブで保存してください。MENU › SYSTEM › RESTORE LAST が OFF のときは、電源を入れても戻りません。プロジェクトタブで保存してください。",
     sgTab: "ソング", sgHelp: "各トラックはリスト（A〜P）のエントリーを演奏し、各エントリーはプールのパターンを指します（本体の SEQ › SONG）。シーンとミュートは PERFORM と同じです。エントリーをクリックすると下のボタンの対象になり、ダブルクリック（または PLAY）でトラックがそのエントリーに移ります。シーケンサータブは各トラックが今いるエントリーを編集します。停止中の NEW は、トラックを新しいエントリーに移します。停止中はすぐに、再生中は LAUNCH のタイミングで切り替わります。",
     sgLists: "リスト", sgSong: "SONG（各トラックがリストを順に進む。ONCE: 一度だけ進んで停止）", sgLaunch: "LAUNCH", sgCancel: "予約を取り消す",
     sgPattern: "パターン", sgSet: "設定", sgCopy: "新しいパターンにコピー", sgPlay: "再生", sgClear: "クリア", sgEmptyEntry: "空",
@@ -3703,6 +3803,7 @@ const TEXT = {
     smpFail: "サンプルの書き込みに失敗しました: ", smpErased: "消去しました USR",
     confirmErase: "USR{n} を消去しますか？", confirmUpload: "USR{n} に書き込みますか？ 今の内容は消えます。",
     layout: "（ファームウェアのパラメーター数が想定と違うため、簡易表示にしています）",
+    layoutMore: "このファームウェアの新しい値です（このエディターはまだ置き場所を知りません）。",
     ctlHelp: "スライダーはクリックしてからホイールか矢印キーで微調整（Shift で 10 ずつ）、ダブルクリックで初期値。",
     live: "● リアルタイム", polling: "○ ポーリング（古いファームウェア）",
     library: "ライブラリ", libSearch: "名前・タグで検索", allEngines: "全エンジン", allTags: "全タグ",
@@ -3713,7 +3814,11 @@ const TEXT = {
     factoryToLib: "ライブラリへコピー", libEmpty: "ライブラリは空です。「今の音色をライブラリへ」やファクトリープリセットのコピー、本体スロットからの取り込み、ファイルの読み込みで追加できます。",
     noMatch: "該当なし", noLibDB: "（ブラウザに保存できません。再読み込みで消えます）",
     bank: "本体のユーザープリセット", bankLoad: "読込", bankStore: "今の音色を保存", bankGet: "ライブラリへ",
-    exportBank: "バンクを書き出し", dndHelp: "ライブラリとスロットの間はドラッグでもコピーできます。",
+    exportBank: "バンクを書き出し", importBank: "バンクを本体へ読み込み",
+    confirmImportBank: "このバンクファイルを読み込みますか？ プリセットを元のスロットに書き込み（{n} 件）、ファイルで空だったスロットを消去します（{m} 件）。本体のユーザープリセットはファイルの内容に置き換わります。",
+    importSkips: "（このファームウェアにないエンジンなので、そのままにするスロット: {k}）",
+    notBankFile: "「バンクを書き出し」のファイルではありません: ", importingSlot: "書き込み中: スロット ",
+    bankImported: "バンクを読み込みました: ", bankImportedN: "書き込み {w} 件、消去 {e} 件", importKeptN: "、そのまま {k} 件", dndHelp: "ライブラリとスロットの間はドラッグでもコピーできます。",
     confirmOverwrite: "スロット {n}（{name}）を上書きしますか？", confirmEraseSlot: "スロット {n}（{name}）を消去しますか？",
     confirmDelete: "「{name}」をライブラリから削除しますか？",
     promptName: "名前（本体では英数字 12 文字まで）", promptTags: "タグ（カンマ区切り）",
@@ -3739,6 +3844,7 @@ const TEXT = {
     scrOut: "FM-1 とずれました（チェック {n} / {m}）。スタートでやり直してください。",
     scrOverflow: "FM-1 の送るデータが USB に収まらず、画面が止まりました。スタートでやり直してください。",
     scrBehind: "表示が遅れすぎました。スタートでやり直してください。", scrLost: "FM-1 との接続が切れました。",
+    scrQuiet: "FM-1 から画面のデータが届かなくなりました（このページがしばらく FM-1 と通信できませんでした）。スタートでやり直してください。",
     scrStopped: "止めました。スタートでもう一度映せます。", scrNoStart: "画面の送信が始まりませんでした。もう一度スタートしてください。",
     scrNoStore: "FM-1 が曲を保存できませんでした。鍵盤から手を離して、もう一度スタートしてください。",
     scrNoBack: "再起動のあと FM-1 が戻りませんでした。もう一度スタートしてください。",
@@ -3829,6 +3935,8 @@ const TEXT = {
     noName: "(no name)", projNow: "Now", projChanged: "changed since saved",
     projRefused: "The device refused (an empty slot, or the patterns are full)", projFailed: "Saving failed on the device",
     play: "Play", stop: "Stop", playTitle: "Play (Shift+click: from the top)", playing: "Playing", stopped: "Stopped", countIn: "Count-in",
+    savedOn: "Saved on the device", notSaved: "Not saved yet", restoreOff: "RESTORE LAST is OFF",
+    savedHelp: "The device saves your changes by itself once the music is stopped, nothing is sounding and nothing has been touched for 2 seconds, at most every 20 seconds. Before you switch off, wait until the top bar says “Saved on the device”, or click Save in the Projects tab. With MENU › SYSTEM › RESTORE LAST OFF nothing comes back at power-on: save in the Projects tab.",
     sgTab: "Song", sgHelp: "Each track plays the entries of its list (A to P), each naming a pattern of the pool, as on SEQ › SONG; the scenes and mutes are PERFORM's. Click an entry to pick it for the buttons below; double-click it (or PLAY) to put the track on it. The Sequencer tab edits the entry each track is on, and NEW puts the track on its new entry while stopped. Stopped, a change is at once; playing, at the LAUNCH point.",
     sgLists: "Lists", sgSong: "SONG (each track moves through its list; ONCE: once through, then stop)", sgLaunch: "LAUNCH", sgCancel: "Cancel staged",
     sgPattern: "Pattern", sgSet: "Set", sgCopy: "Copy to a new pattern", sgPlay: "Play", sgClear: "Clear", sgEmptyEntry: "empty",
@@ -3866,6 +3974,7 @@ const TEXT = {
     smpFail: "Sample upload failed: ", smpErased: "Erased USR",
     confirmErase: "Erase USR{n}?", confirmUpload: "Write to USR{n}? Its current contents will be replaced.",
     layout: "(The firmware has a different parameter count; showing a plain list.)",
+    layoutMore: "Newer values of this firmware (this editor has no place for them yet).",
     ctlHelp: "Sliders: click, then fine-tune with the wheel or arrow keys (Shift: steps of 10); double-click resets.",
     live: "● Live", polling: "○ Polling (older firmware)",
     library: "Library", libSearch: "Search name or tag", allEngines: "All engines", allTags: "All tags",
@@ -3876,7 +3985,11 @@ const TEXT = {
     factoryToLib: "Copy to library", libEmpty: "The library is empty. Add sounds with \"Save current sound\", by copying a factory preset or a device slot, or by importing a file.",
     noMatch: "No match", noLibDB: "(this browser cannot store it: it is gone after a reload)",
     bank: "User presets on the device", bankLoad: "Load", bankStore: "Store current sound", bankGet: "To library",
-    exportBank: "Export bank", dndHelp: "You can also drag between the library and the slots.",
+    exportBank: "Export bank", importBank: "Import bank to device",
+    confirmImportBank: "Import this bank file? Its presets go into their own slots ({n}), and the slots that were empty in it are erased ({m}): the device's user presets become the file's.",
+    importSkips: " Kept as they are, their engine not on this firmware: {k}.",
+    notBankFile: "Not a file from Export bank: ", importingSlot: "Writing slot ",
+    bankImported: "Bank imported: ", bankImportedN: "{w} written, {e} erased", importKeptN: ", {k} kept as they were", dndHelp: "You can also drag between the library and the slots.",
     confirmOverwrite: "Overwrite slot {n} ({name})?", confirmEraseSlot: "Erase slot {n} ({name})?",
     confirmDelete: "Delete \"{name}\" from the library?",
     promptName: "Name (the device keeps 12 ASCII characters)", promptTags: "Tags (comma separated)",
@@ -3902,6 +4015,7 @@ const TEXT = {
     scrOut: "This copy is out of step with your FM-1 ({n} of {m} checks). Press Start to begin again.",
     scrOverflow: "Your FM-1 had more to send than USB could carry, so the screen stopped. Press Start to begin again.",
     scrBehind: "The copy fell too far behind. Press Start to begin again.", scrLost: "Your FM-1 was disconnected.",
+    scrQuiet: "Your FM-1 stopped sending its screen: this page could not keep in touch with it for a while. Press Start to begin again.",
     scrStopped: "Stopped. Press Start to show your FM-1's screen again.", scrNoStart: "The screen didn't start. Press Start again.",
     scrNoStore: "Your FM-1 didn't store its music. Let go of the keys and press Start again.",
     scrNoBack: "Your FM-1 didn't come back after its restart. Press Start again.",
@@ -4010,8 +4124,10 @@ function renderTransport(x) {
   $("tplay").title = t("playTitle");
   $("trec").setAttribute("aria-pressed", String(!!(s.rec >> s.sel & 1)));
   const armed = Array.from({ length: dev.info.ntrk || 0 }, (_, i) => i).filter((i) => s.rec >> i & 1).map((i) => "T" + (i + 1));
+  const saved = ["savedOn", "notSaved", "restoreOff"][s.saved];   /* ((2.7.3, #186) none from firmware before it) */
   $("tstate").textContent = [t(s.counting && !s.pending ? "countIn" : playing ? "playing" : "stopped"),
-    ...(armed.length ? [`REC ${armed.join(" ")}`] : [])].join(" · ");
+    ...(armed.length ? [`REC ${armed.join(" ")}`] : []), ...(saved ? [t(saved)] : [])].join(" · ");
+  $("tstate").title = saved ? t("savedHelp") : "";
 }
 async function readTransport(d = dev) {
   if (!d || !d.info || !(d.info.skiff & 1)) return;
@@ -4334,44 +4450,7 @@ function selfLoad(sound = false) {
 }
 const stepEdit = new Map(); /* index -> time of the last edit */
 
-/* parameter ids (firmware/src/core.h); used only when P_COUNT / G_COUNT match */
-const EXPECT = { pcount: 91, gcount: 27, pe0: 83 };
-/* the same layout without the chord keys (P_COUNT 89, P_E0 81), the FM operator ENVs too (69, 61) or the matrix
-   (firmware 1.0: 57, 49) */
-const knownLayout = (info) => info.gcount === EXPECT.gcount &&
-  [[146, 138], [143, 135], [135, 127], [125, 117], [103, 95], [100, 92], [99, 91], [91, 83], [89, 81], [69, 61], [57, 49]].some(([c, e]) => info.pcount === c && info.pe0 === e);
 const P = { LEVEL: 0, SLEN: 29 };
-const LAYOUT = (pe0) => [
-  { t: "ENV", pages: [["ENV", 0, [1, 2, 3, 4]], ["ENV DEST", 0, pe0 >= 127 ? [5, 6, 7, P_ESYNC] : [5, 6, 7]],   /* ((Skiff W5) P_ED_FX,
-                                                    8: nothing reads it; (1.3) ENV SYNC) */
-    ...(pe0 >= 117 ? [["ENV 2", 0, P_ENV2]] : [])] },   /* ((Skiff phase 9) ENV 2: the MOD matrix's ENV2) */
-  { t: "LFO", pages: [["LFO", 0, [9, 10, 11, 12]], ...(pe0 >= 127 ? [["LFO 2", 0, P_LFO2]] : []), ["LFO DEST", 0, [13, 14, 15, 16]]] },
-  ...(pe0 >= 61 ? [{ t: "MOD", mod: 49 }] : []),   /* the matrix: P_M1SRC 49 .. P_M4AMT 60, one row per slot */
-  { t: "EDIT", engine: true, pages: [["EDIT 1", 0, [pe0, pe0 + 1, pe0 + 2, pe0 + 3]], ["EDIT 2", 0, [pe0 + 4, pe0 + 5, pe0 + 6, pe0 + 7]],
-    ...(pe0 >= 91 && ["DRUM", "DRUM-X"].includes(engName()) ? [["LANES", 0, P_LANES.slice(0, 4)], ["LANES 2", 0, P_LANES.slice(4)]] : []),   /* lane levels 83..90 */
-    ...(pe0 >= 135 && ["DRUM", "DRUM-X"].includes(engName()) ? [["PAN", 0, P_LPAN.slice(0, 4)], ["PAN 2", 0, P_LPAN.slice(4)]] : []),   /* ((2.0, #36)) */
-    ...(pe0 >= 117 && engName() === "DRUM" ? [["TUNE", 0, P_LTUNE.slice(0, 4)], ["TUNE 2", 0, P_LTUNE.slice(4)],   /* ((Skiff phase 9) */
-      ["DECAY", 0, P_LDECAY.slice(0, 4)], ["DECAY 2", 0, P_LDECAY.slice(4)]] : [])] },
-  ...(pe0 >= 81 && engName() === "DIGITAL" ? [{ t: "OP ENV", pages: [   /* P_FM1_ATK 61: ATK DEC SUS REL LVL per operator (a
-                                                    FELUCCA_FM4=1 firmware only: DIGITAL retired, its engine is "-") */
-    ...[0, 1, 2, 3].map((k) => [`OP${k + 1}`, 0, [61 + 5 * k, 62 + 5 * k, 63 + 5 * k, 64 + 5 * k]]),
-    ["OP LVL", 0, [65, 70, 75, 80]]] }] : []),
-  { t: "VOICE", pages: [["LEVEL", 0, [0]], ["VOICE", 0, [37, 38, 41, 42]], ["VOICE 2", 0, [43, 44, 39, 40]],
-    ...(pe0 >= 127 ? [["SPREAD", 0, [P_SPRD]]] : [])] },   /* ((1.3) the voices left and right of PAN) */
-  { t: "FX", pages: [["FX", 0, [33, 34, 35, 36]], ...(pe0 >= 117 ? [["DRIVE", 0, [33, ...P_DRIVE]]] : []),
-    ...(pe0 >= 127 ? [["INSERT", 0, P_INSERT], ["MIX", 0, [P_IMIX]]] : []),   /* ((1.3) the track's INSERT; (2.5) its MIX
-                                                    on the device: INSERT's PRESETS, INSERT 2 before) */
-    ["SLICER", 0, [45, 46, 47, 48]], ...(pe0 >= 95 ? [["DUCK", 0, P_DUCK]] : []), ["DLY", 1, [4, 5, 6, 7]], ["REVERB", 1, [24, 8, 9]], ["CHORUS", 1, pe0 >= 117 ? [10, 11, 25, 26] : [10, 11]]] },   /* G_RTYPE 24: ROOM / SPRING */
-  { t: "SCALE", pages: [["SCALE", 0, [25, 26, 27, 28]],
-    ...(pe0 >= 83 ? [["CHORD", 0, pe0 >= 140 ? [...P_CHORD, ...P_STRUM] : P_CHORD]] : []),   /* CHRD VOIC 81, 82; (2.5)
-                                                    STRUM DIR 138, 139 */
-    ...(pe0 >= 138 ? [["FOLLOW", 0, P_FOLLOW]] : [])] },   /* ((2.1) FOLLOW MODE NOTE 135..137) */
-  { t: "ARP", pages: [["ARP", 0, [17, 18, 19, 20]], ["ARP 2", 0, [21, 22, 23, 24]]] },
-  { t: "SEQ PATTERN", tab: "seqgroups", pages: [["PATTERN", 0, [29, 30, 31, 32]], ...(pe0 >= 92 ? [["PLAY", 0, [P_DIR]]] : [])] },
-  { t: "GLOBAL", tab: "setgroups", pages: [["GLOBAL", 1, [0, 1, 2, 3]], ["SYSTEM", 1, [14]]] },   /* G_ROUTE: MIDI IN */
-];
-/* globals that are actions or placeholders on the device: buttons instead, or hidden */
-const G_SKIP = new Set(["SLOT", "NAME", "LOAD", "SAVE", "ENG", "SET", "CLRSQ", "INIT", "MIDI", "SYNC", "CPU", "CLK"]);
 const key = (s, id) => s + ":" + id;
 const engName = () => (dev && dev.info && dev.dump ? dev.info.engines[dev.dump.engine] : "");
 const gEng = () => { const i = dev.gdesc.findIndex((d) => d && (d.label === "ENGINE" || d.label === "ENG")); return i >= 0 ? i : 20; };
@@ -4664,9 +4743,10 @@ function updateBrowser() {
 }
 
 function visible(d) { return d && d.max > d.min && d.label !== "-"; }
-/* a matrix destination E1..E8 by the engine's label of that parameter (as the device shows it) */
+/* a matrix destination E1..E8 by the engine's label of that parameter (as the device shows it: mod.c mod_dst_name). The
+   slot's label: DEST1..4 (Skiff U4b), DST1..4 before it */
 function modDst(d, txt) {
-  const m = d && /^DST\d$/.test(d.label) && /^E([1-8])$/.exec(txt);
+  const m = d && /^DE?ST\d$/.test(d.label) && /^E([1-8])$/.exec(txt);
   const e = m && dev && dev.pdesc[dev.info.pe0 + +m[1] - 1];
   return e && visible(e) ? e.label : txt;
 }
@@ -4678,14 +4758,14 @@ function buildGroups() {
   const groups = { groups: [], seqgroups: [], setgroups: [] };
   const { info } = dev;
   if (knownLayout(info)) {
-    for (const g of LAYOUT(info.pe0)) {
+    for (const g of LAYOUT(info.pe0, engName())) {
       const div = el("div", { class: "group" }, el("h2", { ic: HEAD_IC[g.t], text: g.engine ? `EDIT ${info.engines[dev.dump.engine] || ""}` : g.t }));
-      if (g.mod != null) {                          /* MOD: slot number, SRC, DST, AMT in one row */
+      if (g.mod != null) {                          /* MOD: slot number, SRC, DST; AMT under them (.modamt) */
         for (let k = 0; k < 4; k++) {
           const r = [0, 1, 2].map((j) => paramRow(0, g.mod + 3 * k + j));
           if (r.some((x) => !x)) continue;
           const row = el("div", { class: "row modrow" }, el("span", { text: String(k + 1) }), r[0].children[1], r[1].children[1],
-            r[2].children[1], r[2].children[2]);
+            el("div", { class: "modamt" }, r[2].children[1], r[2].children[2]));
           for (let j = 0; j < 3; j++) ctl.get(key(0, g.mod + 3 * k + j)).row = row;   /* (the push highlight) */
           div.append(row);
         }
@@ -4700,6 +4780,12 @@ function buildGroups() {
         div.append(...rows);
       }
       groups[g.tab || "groups"].push(div);
+    }
+    const x = layoutExtra(info);                    /* (a newer firmware's values the layout doesn't place: at the end) */
+    for (const [s, ids, tab] of [[0, x.p, "groups"], [1, x.g, "setgroups"]]) {
+      const rows = ids.map((id) => paramRow(s, id)).filter(Boolean);
+      if (rows.length) groups[tab].push(el("div", { class: "group" }, el("h2", { ic: HEAD_IC.EDIT, text: "MORE" }),
+        el("p", { class: "dim", "data-t": "layoutMore", text: t("layoutMore") }), ...rows));
     }
   } else {
     /* unknown firmware layout: everything in id order */
@@ -4813,7 +4899,7 @@ function paramRow(s, id) {
   }
   input.title = d.label;
   const out = el("span", { class: "v" });
-  const row = el("div", { class: "row" }, el("span", { text: d.label }), input, out);
+  const row = el("div", { class: "row" }, el("span", { text: s ? d.label : rowLabel(dev.pdesc, dev.info.pe0, id) }), input, out);
   ctl.set(k, { input, out, desc: d, scope: s, id, row });
   showValue(k, s ? dev.dump.g[id] : dev.dump.p[id], true);
   return row;
@@ -5682,13 +5768,20 @@ function sqInspector() {
     return;
   }
   const i = sq.step, s = dev.steps[i], info = dev.info;
-  const edit = (f) => { const n = sqClone(dev.steps[i]); f(n); sqWrite(new Map([[i, n]])); };
+  const d = dev, track = dev.sel;
+  const edit = (f) => {
+    // A wheel or key edit can fire after the last hit was removed or the track changed.
+    if (dev !== d || dev.sel !== track || !stepOn(dev.steps[i])) return;
+    const n = sqClone(dev.steps[i]);
+    f(n);
+    sqWrite(new Map([[i, n]]));
+  };
   const what = sqIsDrum() ? hitsText(stepLanes(s), stepAccents(s)) : stepNotes(s);
   const tog = (k, on, f) => el("button", { type: "button", class: "tog", "aria-pressed": String(!!on), text: t(k), onclick: () => edit(f) });
   box.replaceChildren(
     el("div", { class: "ttl", text: `${t("sqStep")} ${i + 1}` }, el("small", { text: what || "—" })),
     knob({ label: t("vel"), min: 1, max: 127, value: s.flags & 1 ? 127 : s.vel || 96, def: 96,
-      change: (v) => { sq.vel = v; edit((n) => { n.vel = v; n.flags &= ~1; }); } }),
+      change: (v) => edit((n) => { sq.vel = v; n.vel = v; n.flags &= ~1; }) }),
     ...(info.chance ? [knob({ label: t("chance"), min: 0, max: 100, value: s.chance ?? 100, def: 100, fmt: (v) => v + "%",
       change: (v) => edit((n) => { n.chance = v; }) })] : []),
     ...(info.stepx ? [knob({ label: t("nudge"), min: -32, max: 31, value: s.nudge | 0, def: 0, fmt: (v) => (v > 0 ? "+" : "") + v,
@@ -6616,7 +6709,8 @@ function renderLive() {
 let rewatch = false;
 async function keepAlive() {
   const d = dev;
-  if (!d || !d.watch || !d.dump || document.hidden) return;
+  if (!d || !d.watch || !d.dump || (document.hidden && !scrLive())) return;   /* ((Skiff Studio) a cast needs its WATCH
+                                                                                * kept, hidden or not: scrBackground) */
   const gap = Date.now() - d.link.lastSent;
   if (rewatch || gap > 2500) {
     if (keepAlive.run) return;
@@ -7160,6 +7254,7 @@ function renderBank() {
   $("bkerase").disabled = !s || !s.used || !idle;
   $("bkrefresh").disabled = !idle;
   $("bkexport").disabled = !used || !idle;
+  $("bkimport").disabled = !idle;
 }
 /* a slot dropped on the library: copy it there */
 $("liblist").addEventListener("dragover", (e) => { if (e.dataTransfer.types.includes("text/x-felucca-slot")) { e.preventDefault(); $("liblist").classList.add("over"); } });
@@ -7229,6 +7324,12 @@ $("factlib").addEventListener("click", () => libOp(async (d, rqf) => {
   sayK("copiedLib", `${dev.info.engines[e]} ${name}`);
 }));
 
+/* a library sound as bank.put writes it into a slot. A converted DIGITAL sound: its DIGITAL values as engine 1 (the
+   device converts them on load) */
+function slotForm(p) {
+  const keep4 = p.fm4 && dev.info.engines[1] === "-" && p.fm4.length === dev.info.pcount;
+  return keep4 ? { ...p, engine: 1, name: upName(p.name), p: fullParams({ ...p, p: p.fm4 }) } : { ...p, name: upName(p.name), p: fullParams(p) };
+}
 function libPut(id, slot) {
   const p = lib.find((x) => x.id === id);
   if (!p || !dev || !dev.bank || slot == null || libBusy) return;
@@ -7236,10 +7337,7 @@ function libPut(id, slot) {
   if (!engineOk(p)) { sayK("badEngine", p.engineName || p.engine); return; }
   if (s.used && !confirm(t("confirmOverwrite").replace("{n}", slotName(slot)).replace("{name}", s.name))) return;
   libOp(async (d, rqf) => {
-    const keep4 = p.fm4 && dev.info.engines[1] === "-" && p.fm4.length === dev.info.pcount;   /* a converted DIGITAL sound:
-                                                     its DIGITAL values as engine 1 (the device converts them on load) */
-    checkRc(await bank.put(rqf, slot, keep4 ? { ...p, engine: 1, name: upName(p.name), p: fullParams({ ...p, p: p.fm4 }) }
-      : { ...p, name: upName(p.name), p: fullParams(p) }, dev.info));
+    checkRc(await bank.put(rqf, slot, slotForm(p), dev.info));
     await refreshSlot(slot, d);
     sayK("putDone", `${slotName(slot)} ${upName(p.name)}`);
   });
@@ -7404,6 +7502,29 @@ $("bkexport").addEventListener("click", () => libOp(async (d, rqf) => {
   download(`felucca-bank-${today()}.json`, libraryFile("bank", out, libCtx()));
   sayK("ready");
 }));
+/* (2.8, #185) Import bank: a file from Export bank back into its own slots, FM6 patches too; the slots that were empty
+   in it are erased, the ones this device can't take (an engine it hasn't) left as they are */
+$("bkimport").addEventListener("click", () => { $("bkfile").value = ""; $("bkfile").click(); });
+$("bkfile").addEventListener("change", async () => {
+  const f = $("bkfile").files[0];
+  if (!f || !dev || !dev.bank || libBusy) return;
+  let plan;
+  try {
+    const obj = JSON.parse(await f.text());
+    plan = bankPlan(obj, readLibraryFile(obj, libCtx()).patches, dev.bank.slots, engineOk, slotForm);
+  } catch (e) { sayK("badfile", `${f.name}: ${e.message}`); return; }
+  if (!plan) { sayK("notBankFile", f.name); return; }
+  const q = t("confirmImportBank").replace("{n}", plan.entries.length).replace("{m}", plan.erase.length) +
+    (plan.skip.length ? t("importSkips").replace("{k}", plan.skip.map(slotName).join(", ")) : "");
+  if (!confirm(q)) return;
+  libOp(async (d, rqf) => {
+    const r = await bank.restore(rqf, dev.info, plan, (slot) => sayK("importingSlot", slotName(slot)));
+    dev.bank = await bank.list(rqf);
+    checkRc(r.rc);
+    sayK("bankImported", t("bankImportedN").replace("{w}", r.written).replace("{e}", r.erased) +
+      (plan.skip.length ? t("importKeptN").replace("{k}", plan.skip.length) : ""));
+  });
+});
 
 /* ------------------------------------------------------------------ FM6 --- */
 /* The 6-OP FM tab (firmware with FM6: INFO's fm6 tag): the whole patch of an FM6 track, which the device
@@ -7557,15 +7678,49 @@ $("fm6export").addEventListener("click", () => downloadBytes(`${fileSlug(FM6.nam
    the copy, and so does every request this page sends (scrSent): the copy runs it at the unit's R (the unit's
    editor.c, compiled in), so what the other tabs change, the copy changes too. */
 const scr = { state: "idle", wasm: null, wasmName: "", copy: null, queue: [], seq: -1, lost: 0, log: false, pump: 0, timer: 0,
-  draws: -1, sayAt: 0, wake: null };              /* state: idle; prep (backup, restart); back (restarting); start; on */
+  draws: -1, sayAt: 0, wake: null, recAt: 0, pumpAt: 0, quiet: 0 };   /* state: idle; prep (backup, restart); back
+                                                    (restarting); start; on. recAt: the last record's time; pumpAt:
+                                                    the last pump's; quiet: since when no record has come (scrPump) */
 const scrCtx = $("scr-screen").getContext("2d"), scrImg = scrCtx.createImageData(240, 240);
 function scrSay(text, bad = false) { $("scr-status").textContent = text; $("scr-status").classList.toggle("bad", bad); }
 function scrButtons() { $("scr-start").disabled = scr.state !== "idle"; $("scr-stop").disabled = scr.state === "idle"; }
 const scrSmk = () => !!(dev && dev.info && dev.info.cast & 4);   /* (2.7) an SMK-37's cast: its copy, no panel yet */
-async function scrInstance(wasm) {
-  const { instance } = await WebAssembly.instantiate(wasm, {});
+async function scrInstance(wasm) {                /* (its memory grows with the high-res picture: Emscripten tells) */
+  const { instance } = await WebAssembly.instantiate(wasm, { env: { emscripten_notify_memory_growth() {} } });
   instance.exports._initialize();
   return instance.exports;
+}
+/* The screen in high resolution (web/emu/hires.c, a copy built with it: web_hi_scale). The panel has 240 x 240 pixels;
+   on a computer the canvas is several times that, and enlarged pixels stay pixels. So the copy also draws a picture
+   a whole multiple s of the panel's size, text and icons from their outlines, and the canvas takes that one: s is the
+   first multiple with at least as many pixels as the canvas has on this display (its CSS size by devicePixelRatio:
+   a larger window, full screen, a 4K display or the browser's zoom each ask for a larger s), so the browser only ever
+   scales it down a little, smoothly. The 240 x 240 frame stays the unit's, and the cast's checks are made on it.
+   (2.7.3) For slower computers: at most x8 (1920 pixels a side; a 4K display in full screen asks for x9, its cost on
+   the LFO page grows with s squared: a third of a fast core at x9, more than a whole one at x16), and one size down
+   whenever the copy, the picture's drawing included, takes more than 6 ms of its 16 ms pump on average (scrPump:
+   busy). The size down stays for that copy; Start begins again at x8. */
+const SCR_HI_MAX = 8;                              /* (hires.c HI_MAX: 16, 3840 pixels a side) */
+const scrHi = { copy: null, s: 0, img: null, max: SCR_HI_MAX, busy: 0 };
+function scrDrawHi(c) {
+  const cv = $("scr-screen"), w = cv.getBoundingClientRect().width * (window.devicePixelRatio || 1);
+  if (scrHi.copy !== c) Object.assign(scrHi, { copy: c, s: 0, img: null, max: SCR_HI_MAX, busy: 0 });
+  if (w < 1) return true;                          /* (not laid out yet) */
+  const want = Math.max(1, Math.min(scrHi.max, Math.ceil(w / 240 - 0.02)));
+  if (want !== scrHi.s || cv.width !== 240 * scrHi.s) {
+    const s = c.web_hi_scale(want);                /* (the copy draws its whole screen again at s; 0: no memory for it) */
+    if (!s) { scrHi.s = 0; return false; }
+    scrHi.s = s;
+    scrHi.img = null;
+    cv.width = cv.height = 240 * s;
+    cv.classList.add("hi");
+  }
+  const d = new Int32Array(c.memory.buffer, c.web_hi_dirty(), 4), n = 240 * scrHi.s;   /* x y w h: what changed */
+  if (!d[2] || !d[3]) return true;
+  if (!scrHi.img || scrHi.img.data.buffer !== c.memory.buffer)   /* (the copy's memory grew: its buffer is a new one) */
+    scrHi.img = new ImageData(new Uint8ClampedArray(c.memory.buffer, c.web_hi_screen(), n * n * 4), n, n);
+  scrCtx.putImageData(scrHi.img, 0, 0, d[0], d[1], d[2], d[3]);
+  return true;
 }
 /* the backup's objects into an empty copy's flash (felucca_web.c web_restore_object), and that flash out */
 async function scrFlash(wasm, file) {
@@ -7629,13 +7784,13 @@ function scrLoaded(d) {
   (async () => {
     try {
       await sessionRequest(d, req.watch(3), { front: true, timeout: 500, retries: 3 });
-      Object.assign(scr, { queue: [], seq: -1, lost: 0, draws: -1, log: false });
+      Object.assign(scr, { queue: [], seq: -1, lost: 0, draws: -1, log: false, recAt: Date.now(), pumpAt: 0, quiet: 0 });
       const a = await sessionRequest(d, [CMD.CAST, [1]], { front: true, timeout: 1000, retries: 2 });
       if (a[1] !== 1) throw new Error(t("scrNoStart"));
       scr.state = "on";
       scr.pump = setInterval(scrPump, 16);
       requestAnimationFrame(scrDraw);
-      try { scr.wake = await navigator.wakeLock?.request("screen"); } catch (e) { /* no wake lock here */ }
+      await scrWake();
     } catch (e) {
       scrStop(e.message === "closed" ? t("scrLost") : e.message || String(e), false);
     }
@@ -7666,18 +7821,68 @@ function scrRecord(a) {
     w[k] = (a[p] | a[p + 1] << 7 | a[p + 2] << 14 | a[p + 3] << 21 | a[p + 4] << 28) >>> 0;
   }
   scr.queue.push(w);
+  scr.recAt = Date.now();
+  if (document.hidden) scrBackground();
 }
+/* This page in the background (another tab in front, its window covered or minimised): the browser slows a page's
+   timers there, to one a second and after five minutes to one a minute, and the editor's own keep-alive rests while
+   hidden. But the unit ends WATCH, and the cast with it, 3 s after the last request, with no word of it, and the copy
+   cannot join in again later: the screen stood still for good. So while a cast runs the keep-alive goes on (keepAlive),
+   and the records, which still arrive one event each, do the timers' work: a PING when nothing went out for 0.7 s,
+   the pump every 50 ms. */
+const scrLive = () => scr.state === "start" || scr.state === "on";
+function scrBackground() {
+  const d = dev, now = Date.now();
+  if (now - scr.pumpAt >= 50) scrPump();
+  if (d && d.watch && d.link.idle && now - d.link.lastSent > 700)
+    d.link.request(req.ping(), { key: "ping", quiet: true, retries: 0 }).catch(() => {});
+}
+/* (2.7.3) the computer's screen kept awake while the cast runs: at Start, and again when the page comes back (the
+   browser lets a wake lock go while its page is hidden, and #170 made a cast in the background a normal thing). One
+   at a time: a second asked for while the first was on its way is let go */
+async function scrWake() {
+  const held = () => scr.wake && !scr.wake.released;
+  if (document.hidden || scr.state !== "on" || held()) return;
+  try {
+    const w = await navigator.wakeLock?.request("screen");
+    if (scr.state === "on" && !held()) scr.wake = w;
+    else await w?.release();
+  } catch (e) { /* no wake lock here */ }
+}
+document.addEventListener("visibilitychange", scrWake);
 function scrPump() {
   const c = scr.copy;
   if (!c || scr.state !== "on") return;
+  scr.pumpAt = Date.now();
+  if (scrHi.s && scrHi.copy === c && (document.hidden || tab !== "screen")) {
+    c.web_hi_scale(0);                             /* (not shown: no picture to keep up; scrDrawHi asks for it again) */
+    scrHi.s = 0;
+    scrHi.img = null;
+  }
   while (scr.queue.length) {
     const n = Math.min(64, scr.queue.length), buf = new Uint32Array(c.memory.buffer, c.cf_buf(), 256);
     for (let i = 0; i < n; i++) buf.set(scr.queue[i], 4 * i);
-    if (c.cf_push(n) !== n) { scrStop(t("scrBehind")); return; }
+    if (c.cf_push(n) !== n) {                      /* (no room: what it holds replayed first, a long wait's worth) */
+      c.cf_run();
+      if (c.cf_push(n) !== n) { scrStop(t("scrBehind")); return; }
+    }
     scr.queue.splice(0, n);
   }
+  const hi = scrHi.s > 1 && scrHi.copy === c, t0 = hi ? performance.now() : 0;
   c.cf_run();
+  if (hi) {                                        /* ((2.7.3) its time on average, over about a second: over 6 ms, the
+                                                      picture a size down (scrDrawHi)) */
+    scrHi.busy += (performance.now() - t0 - scrHi.busy) / 64;
+    if (scrHi.busy > 6) Object.assign(scrHi, { max: scrHi.s - 1, busy: 0 });
+  }
   const now = Date.now();
+  /* a frame's records come every 15 ms; none for 5 s, and still none a second on: the unit's cast has ended (its WATCH
+     ran out while this page could not ask: the computer asleep, a tab the browser froze). The copy missed what the
+     unit did since, so it says so and stops: Start begins again */
+  if (c.cf_stat(0) && now - scr.recAt > 5000) {
+    if (!scr.quiet) scr.quiet = now;
+    else if (now - scr.quiet > 1000) { scrStop(t("scrQuiet")); return; }
+  } else scr.quiet = 0;
   if (now - scr.sayAt < 500) return;
   scr.sayAt = now;
   const s = (k) => c.cf_stat(k), fr = s(1);
@@ -7688,7 +7893,11 @@ function scrPump() {
 function scrDraw() {
   const c = scr.copy;
   if (!c || scr.state !== "on") return;
-  if (tab === "screen" && !document.hidden && c.web_screen_draws() !== scr.draws) {
+  if (tab === "screen" && !document.hidden && c.web_hi_scale && scrDrawHi(c)) {
+    /* (drawn in high resolution) */
+  } else if (tab === "screen" && !document.hidden && c.web_screen_draws() !== scr.draws) {
+    const cv = $("scr-screen");
+    if (cv.width !== 240) { cv.width = cv.height = 240; cv.classList.remove("hi"); }   /* (a copy without hires.c) */
     scr.draws = c.web_screen_draws();
     const fb = new Uint16Array(c.memory.buffer, c.web_screen(), 240 * 240), px = scrImg.data;
     for (let i = 0; i < 240 * 240; i++) {
