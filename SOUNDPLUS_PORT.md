@@ -52,3 +52,9 @@ python3 tests/target_budget.py build/felucca.dis
 The target checks use disassembly estimates. The block mixer and effects bus processor are out of line, so the ALNK0 figure is for the interrupt itself. The existing per-function budgets for the track, spread, and lane pan loops still apply. Physical stream timing, enumeration and audio on the FM-1 need hardware observation.
 
 The built app uses 581,488 of 581,564 bytes, leaving 76 bytes of flash. Static data uses 92,792 of 94,208 bytes. The shared pool keeps 8,252 bytes free, and RAM code plus scratch uses 30,808 of 32,512 bytes. All target budgets passed with their existing thresholds. ALNK0 scored 316 and TIMER5 scored 22,251. The default Apple Silicon host CPU check still flags the same five entries observed on clean Skiff 2.8. Audio hashes matched for all 208 renders, and the DAC and USB stem samples matched across all tested splits in 44 dual-core scenes. The USB test verified eight-channel descriptors, every slot's PCM ordering, independent track isolation, wraparound, underrun repetition, overrun handling, SHIMMER on channel 7, and each extended chorus or delay mode on channel 8. The package passed the simulated OTA entry and loader tests. No FM-1 was flashed.
+
+## Flash headroom build
+
+The responsive-FX build filled the 581,564-byte app slot. The flash headroom build stores the same glyph offsets, bearings, advances and dimensions in six-byte records. The compressed bitmap data, font metrics, engine and effect code, preset values, controls and eight-channel map are preserved.
+
+The verified FM-1 application is 580,168 bytes, freeing 1,396 bytes. The 3,948 panel references and 208 audio renders matched. The existing target budgets and the simulated upgrade and rollback checks passed. The host CPU regression still reports the five entries that also exceeded budget on stock Skiff 2.8. No firmware was written to the instrument during this work.
