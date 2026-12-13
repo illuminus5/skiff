@@ -9,7 +9,14 @@
  * pen; (Skiff 2.0) were 4 and 2);
  * cv_text takes the phase that puts it within a phase step of its true place. Blending uses a 16-entry
  * ramp per (ink, background) pair, cached, so a pixel costs a nibble read and a store. Colours come from the theme tokens. */
-typedef struct { uint16_t off, adv; int8_t bx; uint8_t by, bw, bh; } aag_t;
+/* The generated faces fit in three aligned halfwords per glyph. */
+typedef struct {
+    uint16_t off : 13;
+    int16_t bx : 3;
+    uint16_t adv : 9, by : 7;
+    uint8_t bw, bh;
+} aag_t;
+_Static_assert(sizeof(aag_t) == 6, "glyph metrics must use six bytes");
 typedef struct {
     uint8_t h, asc, first, last, nex;   /* line height, baseline; ASCII range; extras */
     uint16_t nk;                        /* kerning pairs */

@@ -55,7 +55,7 @@ static __attribute__((noinline)) void cast_rec(uint32_t type, uint32_t a, uint32
     if (!isr)
         fm1_irq_on();
 }
-static __attribute__((noinline)) void cast_take(uint32_t pressed, uint32_t struck)   /* ui_input, every pass */
+static __attribute__((minsize, noinline)) void cast_take(uint32_t pressed, uint32_t struck)   /* ui_input, every pass */
 {
     uint32_t b = fm1_in.buttons, k = fm1_in.notes;
     cast.pass++;
@@ -75,7 +75,7 @@ static __attribute__((noinline)) void cast_take(uint32_t pressed, uint32_t struc
 }
 #if BOARD_SMK37
 /* smk_ui.c smk_ui_frame, after its reading (smk_rd): the faders, the wheels and the pedal, when they changed */
-static __attribute__((noinline)) void cast_smk(void)
+static __attribute__((minsize, noinline)) void cast_smk(void)
 {
     uint32_t a = (uint32_t)smk_rd.ready << 28, w, j;
     for (j = 0; j < 4u; j++)
@@ -89,7 +89,7 @@ static __attribute__((noinline)) void cast_smk(void)
 }
 #endif
 /* the music (each track's values and steps, the globals, the lists) and what the UI shows, hashed */
-static __attribute__((noinline)) uint32_t cast_hash(void)
+static __attribute__((minsize, noinline)) uint32_t cast_hash(void)
 {
     uint32_t h = song.sel | (uint32_t)ui.page << 4 | (uint32_t)ui.home << 12 | (uint32_t)ui.menu << 14 |
                  (uint32_t)ui.layer << 16 | (uint32_t)ui.cursor << 24, k;
@@ -99,14 +99,14 @@ static __attribute__((noinline)) uint32_t cast_hash(void)
 }
 /* (t5) the sound: the last SCOPE_N samples of the output (audio.c's scope), oldest first, hashed; 0: the audio ISR ran
  * since F (the copy compares at F's block), not checked */
-static __attribute__((noinline)) uint32_t cast_sound(void)
+static __attribute__((minsize, noinline)) uint32_t cast_sound(void)
 {
     uint32_t w = scope_w, i, h = 2166136261u;
     for (i = 0; i < SCOPE_N; i++)
         h = (h ^ (uint16_t)scope_buf[(w + i) & (SCOPE_N - 1u)]) * 16777619u;
     return cast.blocks == cast.pb ? h | 1u : 0u;
 }
-static __attribute__((noinline)) void cast_frame(int32_t batt)
+static __attribute__((minsize, noinline)) void cast_frame(int32_t batt)
 {
     cast_rec('F', ((uint32_t)batt & 0x7FFu) | ((uint32_t)cast.madc & 0x7FFu) << 11 | (uint32_t)ui_cpu << 22, fm1_ms);
     cast.px = 2166136261u;
@@ -122,7 +122,7 @@ static __attribute__((noinline)) void cast_frame(int32_t batt)
 /* main.c before ui_draw (piece 0: the draw reads what changed) and gfx.c cv_begin once the last piece's pixels are out
  * (a canvas piece begins): stamped when the audio ran since the frame's F or the last stamp (P: its index in the
  * frame), so the copy draws from there after the same blocks; (t5) ui_graph.c's scope too, where it reads the sound */
-static __attribute__((noinline)) void cast_piece(void)
+static __attribute__((minsize, noinline)) void cast_piece(void)
 {
     uint32_t k = cast.pc++;
     if (cast.on == 1u && cast.blocks != cast.pb) {
@@ -136,7 +136,7 @@ static __attribute__((noinline)) void cast_piece(void)
 }
 /* lcd.c (and the web build's): what goes to the screen, hashed (FNV-1a) into the frame's e: a fill's place and colour, a
  * blit's place and pixels; the copy hashes its own the same way */
-static __attribute__((noinline)) void cast_px(uint32_t xywh, uint32_t c, const uint16_t *p, uint32_t n)
+static __attribute__((minsize, noinline)) void cast_px(uint32_t xywh, uint32_t c, const uint16_t *p, uint32_t n)
 {
     uint32_t h = cast.px;
     if (cast.on != 1u)
@@ -151,7 +151,7 @@ static __attribute__((noinline)) void cast_px(uint32_t xywh, uint32_t c, const u
 #ifdef ED_HDR0                                         /* (the unit: editor.c's SysEx) */
 /* ED_CAST: op 0 stop, 1 start (while WATCHed), 2 restart the unit (its music stored first) and cast from its first frame
  * (cast_boot_hold); the reply: op, the cast on (1), rc (1: the music not stored yet, ask again) */
-static __attribute__((noinline)) void cast_cmd(uint32_t op)
+static __attribute__((minsize, noinline)) void cast_cmd(uint32_t op)
 {
     uint32_t rc = 0;
     if (op == 1u && ed_w.on && cast.on != 1u) {
@@ -186,7 +186,7 @@ static __attribute__((noinline)) void cast_cmd(uint32_t op)
 /* main loop (ed_service) and between a draw's pieces (cast_piece): the records out as SysEx while there is room (about
  * three: ed_room); watching ended (3 s without a request, a USB
  * reset): the cast too; a restart asked for, once its reply has gone (the chip's reset lets go of USB) */
-static __attribute__((noinline)) void cast_flush(void)
+static __attribute__((minsize, noinline)) void cast_flush(void)
 {
     if (cast.reboot && fm1_ms - (cast.reboot & ~1u) > 100u) {
         cast_boot = CAST_BOOT;
@@ -219,7 +219,7 @@ static __attribute__((noinline)) void cast_flush(void)
 }
 /* main.c, after the splash: restarted for a cast, the splash stays until the editor starts it (10 s at most: the
  * computer finds the unit's USB again first) */
-static __attribute__((noinline)) void cast_boot_hold(void)
+static __attribute__((minsize, noinline)) void cast_boot_hold(void)
 {
     uint32_t t0 = fm1_ms;
     if (cast_boot != CAST_BOOT)

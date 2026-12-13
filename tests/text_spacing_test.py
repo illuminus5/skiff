@@ -45,9 +45,11 @@ def parse(path):
         name, f = m.group(1), [x.strip() for x in m.group(2).split(",")]
         arr = lambda n: [int(v, 0) for v in re.search(r"AF_%s_%s\[\d+\] = \{([^}]*)\}" % (name, n), t)
                          .group(1).replace("\n", " ").split(",") if v.strip()]
-        g = [tuple(int(v) for v in e.split(",")) for e in
-             re.findall(r"\{(-?\d+, -?\d+, -?\d+, -?\d+, -?\d+, -?\d+)\}",
-                        re.search(r"AF_%s_G\[\d+\] = \{(.*?)\n\};" % name, t, re.S).group(1))]
+        packed = re.search(r"AF_%s_G\[\d+\] = \{(.*?)\n\};" % name, t, re.S).group(1)
+        g = []
+        for entry in re.findall(r"\{([^}]*)\}", packed):
+            off, bx, adv, by, bw, bh = map(int, entry.split(","))
+            g.append((off, adv, bx, by, bw, bh))
         kern = {}
         if f[8] != "0":
             kern = dict(zip(arr("KERN"), arr("KD")))

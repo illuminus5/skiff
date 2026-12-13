@@ -527,6 +527,72 @@ def hardening():
     I._ABANDONED.clear()
 
 
+def reboot_probe():
+    """Exercise the real CLI's isolated probe with a fake native MIDI module."""
+    from unittest.mock import patch
+
+    folder = TMP / "reboot-probe"
+    folder.mkdir()
+    (folder / "mido.py").write_text("""
+import os
+import time
+from pathlib import Path
+from types import SimpleNamespace
+from fm1_install import HS_QUERY, pack7
+
+attempts = Path(os.environ["SKIFF_TEST_ATTEMPTS"])
+trial = int(attempts.read_text()) + 1 if attempts.exists() else 1
+attempts.write_text(str(trial))
+callbacks = {}
+
+def get_output_names():
+    if trial == 2:
+        time.sleep(60)  # a native enumeration call that never returns
+    return get_input_names()
+
+def get_input_names():
+    if trial == 1:
+        return []  # the USB device has disconnected
+    return ["Felucca Update"] if trial == 3 else ["Felucca Update", "FM-1 Reconnected"]
+
+class Port:
+    def __init__(self, name):
+        self.name = name
+
+    def send(self, msg):
+        assert bytes([240, *msg.data, 247]) == HS_QUERY
+        identity = b"ota-FM-1_900" if self.name == "Felucca Update" else b"FM-1_900"
+        payload = bytes([0, 0x59, 0x11, 0, 0, 0]) + identity + bytes(28 - len(identity))
+        callbacks[self.name](Message("sysex", pack7(payload)))
+
+    def close(self):
+        time.sleep(60)  # neither the stale nor the returning link can be closed safely
+
+def Message(kind, data):
+    return SimpleNamespace(type=kind, data=data)
+
+def open_input(name, callback):
+    callbacks[name] = callback
+    return Port(name)
+
+def open_output(name):
+    return Port(name)
+""")
+    attempts = folder / "attempts"
+    backend = I.MidoBackend.__new__(I.MidoBackend)
+    with patch.dict(os.environ, {"PYTHONPATH": str(folder), "SKIFF_TEST_ATTEMPTS": str(attempts)}), \
+         patch.dict(I.DELAY, {"wait_reboot": 5.0, "reboot_probe": 1.5}):
+        identity = backend.reboot_identity("FM-1_900", "Felucca")
+    ok(identity == "FM-1_900" and attempts.read_text() == "4",
+       "post-reboot probe: disconnect, stuck probe, stale loader, then renamed FM-1")
+
+    attempts.unlink()
+    with patch.dict(os.environ, {"PYTHONPATH": str(folder), "SKIFF_TEST_ATTEMPTS": str(attempts)}), \
+         patch.dict(I.DELAY, {"wait_reboot": 0.4, "reboot_probe": 0.4}):
+        identity = backend.reboot_identity("FM-1_900", "Felucca")
+    ok(identity is None, "post-reboot probe: reports a timeout when the device never returns")
+
+
 def two_units():
     """an FM-1 and an SMK-37 Pro on one computer, the SMK's port listed first: an FM-1 package goes to the FM-1, its
     loader and its return only, whether the SMK runs or waits in update mode"""
@@ -583,6 +649,7 @@ errors()
 smk()
 starry()
 hardening()
+reboot_probe()
 two_units()
 # a package installs only on exactly its own model: each SMK model's build on that model, never FM-1 <-> SMK.
 # The hyphens do not count (STARRYKEY-37 PLAY's package identity has none), the rest is exact

@@ -2552,24 +2552,23 @@ static int test_layer(void)
     a_bar();
     bad += check("FX + G4 / A4: OCT UP / DN held, silent, no MIDI; K4 turns; B4 GATE, E5 VINYL; F5 nothing; FX let go: K4 "
                  "back to 0 over a bar", ok && !perf_k[3] && mo_w == mo);
-    /* REVERB > TYPE ((U3, N4) GLO's family, global): ROOM / SPRING on KNOB 1, kept by a project */
+    /* REVERB > TYPE on KNOB 1, kept by a project. */
     ui_power_on();
     go_page(GR_REVERB);
     ok = cur_page()->fam == FAM_GLO && cur_page()->id[0] == G_RTYPE && cur_page()->id[1] == G_RSIZE &&
          cur_page()->id[2] == G_RDAMP && song.g[G_RTYPE] == 0;
     turn(EN_K1, 1);
     ok &= song.g[G_RTYPE] == 1 && str_eq(GP[G_RTYPE].names[song.g[G_RTYPE]], "SPRING");
+    turn(EN_K1, 1);
+    ok &= song.g[G_RTYPE] == 2 && str_eq(GP[G_RTYPE].names[song.g[G_RTYPE]], "HALL");
     turn(EN_K1, 5);
-    ok &= song.g[G_RTYPE] == 2 && str_eq(GP[G_RTYPE].names[song.g[G_RTYPE]], "HALL");   /* ((phase 9) the last) */
-    turn(EN_K1, -1);
-    ok &= song.g[G_RTYPE] == 1;
+    ok &= song.g[G_RTYPE] == 3 && str_eq(GP[G_RTYPE].names[song.g[G_RTYPE]], "SHIMMER");
     song.playing = 0;
     project_save(2);
     turn(EN_K1, -1);
-    ok &= song.g[G_RTYPE] == 0;
+    ok &= song.g[G_RTYPE] == 2;
     project_load(2);
-    bad += check("REVERB page: TYPE ROOM -> SPRING -> HALL on KNOB 1 (SIZE, DAMP beside it); a project keeps SPRING",
-                 ok && song.g[G_RTYPE] == 1);
+    bad += check("REVERB page: KNOB 1 reaches SHIMMER and the project keeps it", ok && song.g[G_RTYPE] == 3);
     go_title("CHORUS");
     bad += check("  CHORUS page (GLO's): RATE DEPTH (U3: were CRT CDP), (phase 9) MODE FEEDBACK",
                  cur_page()->fam == FAM_GLO && cur_page()->id[0] == G_CRATE && cur_page()->id[1] == G_CDEPTH &&

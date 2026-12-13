@@ -34,6 +34,7 @@ import hashlib
 import os
 import queue
 import re
+import subprocess
 import sys
 import time
 
@@ -58,7 +59,7 @@ PORT_RE = re.compile(r"fm-1|smk|elite|mke-p37|starry|felucca|ota|composite|sinco
 # seconds; the tests shorten them
 DELAY = {"open": 0.3, "start": 2.0, "reply": 0.01, "loader": 3.0, "reboot": 3.0, "retry": 1.0,
          "poll": 1.0, "hs": 1.0, "idle_check": 8.0, "idle_write": 180.0,
-         "wait_loader": 30.0, "wait_reboot": 40.0, "wait_resume": 120.0}
+         "wait_loader": 30.0, "wait_reboot": 40.0, "reboot_probe": 5.0, "wait_resume": 120.0}
 RESUME_MAX = 5                              # write attempts (the first and the resumes after a drop)
 
 SMK_MODELS = ("SMK-37 Pro", "SMK-37 Elite", "MKE-P37", "STARRYKEY-37 PLAY")
@@ -415,6 +416,22 @@ class MidoBackend:
     def open(self, in_name, out_name):
         return MidoLink(self, in_name, out_name)
 
+    def reboot_identity(self, product, port):
+        """Probe with fresh MIDI state and a deadline outside the native driver."""
+        end = time.monotonic() + DELAY["wait_reboot"]
+        command = [sys.executable, os.path.abspath(__file__), "--_probe-reboot", product, port or ""]
+        while (remaining := end - time.monotonic()) > 0:
+            try:
+                probe = subprocess.run(command, capture_output=True, text=True,
+                                       timeout=min(remaining, DELAY["reboot_probe"]))
+            except subprocess.TimeoutExpired:
+                pass
+            else:
+                if probe.returncode == 0 and probe.stdout.strip():
+                    return probe.stdout.strip()
+            time.sleep(min(DELAY["retry"], max(0, end - time.monotonic())))
+        return None
+
 
 def pair_output(name, outs):
     if name in outs:
@@ -463,7 +480,7 @@ class Updater:
             return mine + [n for n in names if n not in mine and PORT_RE.search(n)]
         return [n for n in names if PORT_RE.search(n)]
 
-    def find(self, want=None, only_port=True):
+    def find(self, want=None, only_port=True, defer_close=False):
         """the first matching port that answers the handshake (and want(identity))"""
         outs = self.backend.output_names()
         for name in self.candidates(only_port):
@@ -477,7 +494,7 @@ class Updater:
             ident = handshake(link, 2)
             if ident and (want is None or want(ident)):
                 return Device(link, ident, name)
-            link.close()
+            link.close(going=defer_close)
         return None
 
     def wait_for(self, want, secs):
@@ -557,15 +574,20 @@ class Updater:
     def verify(self, product, step):
         step("reboot")
         time.sleep(DELAY["reboot"])
-        back = self.wait_for(lambda i: not i.loader and same_model(i.text, product), DELAY["wait_reboot"])
-        if not back:
+        if isinstance(self.backend, MidoBackend):
+            identity = self.backend.reboot_identity(product, self.port)
+        else:
+            back = self.wait_for(lambda i: not i.loader and same_model(i.text, product), DELAY["wait_reboot"])
+            identity = back.id.text if back else None
+            if back:
+                back.link.close(going=True)
+        if not identity:
             raise InstallError("noreturn", "the device did not come back: power-cycle it")
-        back.link.close()
-        # the identity as reported, the "ota-" aside and the hyphens out (STARRYKEY-37 PLAY): the version is checked too
-        if back.id.text.removeprefix("ota-").replace("-", "") != product.removeprefix("ota-").replace("-", ""):
-            raise InstallError("mismatch", f"written, but the device reports {back.id.text} (expected {product})")
-        step("done", back.id.text)
-        return back.id.text
+        # The reported version must match as well as the model.
+        if identity.replace("-", "") != product.replace("-", ""):
+            raise InstallError("mismatch", f"written, but the device reports {identity} (expected {product})")
+        step("done", identity)
+        return identity
 
     def staged(self, dev, image, product, step):
         """the package's model checked, then step 1 unless the device is already in update mode -> the loader"""
@@ -748,5 +770,19 @@ def main(argv=None, backend=None, out=sys.stdout, ask=ask_tty):
     return rc
 
 
+def probe_reboot(product, port):
+    """A single read-only probe. Process exit releases the MIDI handles."""
+    back = Updater(MidoBackend(), port or None).find(
+        lambda identity: not identity.loader and same_model(identity.text, product),
+        only_port=False, defer_close=True)
+    if back:
+        print(back.id.text, flush=True)
+    # CoreMIDI may hang closing a link during USB re-enumeration. Keep the
+    # handles alive to this point, then let the OS release them on exit.
+    os._exit(0 if back else 1)
+
+
 if __name__ == "__main__":
+    if len(sys.argv) == 4 and sys.argv[1] == "--_probe-reboot":
+        probe_reboot(*sys.argv[2:])
     sys.exit(main())

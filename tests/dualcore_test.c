@@ -63,6 +63,9 @@ static uint64_t render(const scen_t *sc, int dual, const char *mask)
     int32_t o[2 * CTL];
     host_tracks_init();
     c1h_off = !dual;
+#if FELUCCA_USB8
+    usb8_active = 1;
+#endif
     if (mask)
         setenv("C1_MASK", mask, 1);
     for (k = 0; k < NPART; k++) {
@@ -93,6 +96,13 @@ static uint64_t render(const scen_t *sc, int dual, const char *mask)
                 h *= 0x100000001B3ull;
             }
         }
+#if FELUCCA_USB8
+        for (i = 0; i < CTL; ++i)
+            for (k = 0; k < UAC_CHANNELS; k += 2) {
+                h ^= usb8_pair(k, i);
+                h *= 0x100000001B3ull;
+            }
+#endif
     }
     return h;
 }

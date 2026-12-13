@@ -7,12 +7,12 @@
  * Of the curves of a page the knob just turned's is the bright one (else the biggest amount's), the others MID, a
  * zero one DIM. */
 
-static void pg_text(int32_t x, int32_t base, const char *s, uint16_t fg) { cv_text(x, base - AF_S.asc, &AF_S, s, fg); }
+static __attribute__((noinline)) void pg_text(int32_t x, int32_t base, const char *s, uint16_t fg) { cv_text(x, base - AF_S.asc, &AF_S, s, fg); }
 static void pg_text_r(int32_t xr, int32_t base, const char *s, uint16_t fg)
 {
     cv_text_r(xr, base - AF_S.asc, &AF_S, s, fg, T_SURF);
 }
-static void pg_hline(int32_t x0, int32_t x1, int32_t y, uint16_t c) { cv_rect(x0, y, x1 - x0 + 1, 1, c); }
+static __attribute__((noinline)) void pg_hline(int32_t x0, int32_t x1, int32_t y, uint16_t c) { cv_rect(x0, y, x1 - x0 + 1, 1, c); }
 
 /* DELAY: the dry hit, then an echo every TIME, the first MIX high, each next FEEDBACK lower (fx.c fx_buses), over a
  * bar's beats (TIME longer than a beat: four echoes, over bars) */
@@ -82,7 +82,7 @@ static void graph_delay(uint16_t c)
 static void graph_reverb(uint16_t c)
 {
     static const uint8_t ER[5] = {84, 60, 72, 46, 52};
-    int32_t hall = song.g[G_RTYPE] == 2;
+    int32_t hall = song.g[G_RTYPE] >= 2;
     int32_t i, x, e = 32768, len = (40 + song.g[G_RSIZE] * 144 / 127) * (hall ? 2 : 1), k = 32768 - 98304 / len;
     int32_t dim = 20 + song.g[G_RDAMP] * 60 / 127;   /* % of the tail's height dimmed */
     int32_t amp = cur_page()->graph == GR_FXREV ? TSEL->p[P_REV] : 127, hmax = 84 * amp / 127;   /* ((2.5) FX >
@@ -105,12 +105,10 @@ static void graph_reverb(uint16_t c)
             for (r = 0; r < 6; r++)
                 e = e * k >> 15;
         }
-        if (song.g[G_RTYPE] == 1) {
+        if (song.g[G_RTYPE] == 1)
             for (x = 64; x <= 222; x += 6)
                 cr_ch(x, 17, &AF_S, '~', T_MID);
-            pg_text(12, 17, "SPRING", T_MID);
-        } else
-            pg_text(12, 17, hall ? "HALL" : "ROOM", T_MID);
+        pg_text(12, 17, N_RTYPE[song.g[G_RTYPE]], T_MID);
         return;
     }
     for (i = 0; i < 5; i++) {                        /* ((Skiff phase 9) NEON: lit tubes; QUARK: calorimeter towers) */
@@ -138,20 +136,63 @@ static void graph_reverb(uint16_t c)
         }
         e = e * k >> 15;
     }
-    if (song.g[G_RTYPE] == 1) {
-        pg_text(12, 17, "SPRING", T_MID);
+    pg_text(12, 17, N_RTYPE[song.g[G_RTYPE]], T_MID);
+    if (song.g[G_RTYPE] == 1)
         for (x = 64; x <= 228; x++)
             cv_pset(x, 13 + sine_i((uint32_t)(x - 64) * 0x0D000000u) * 3 / 32768, T_MID);
-    } else
-        pg_text(12, 17, hall ? "HALL" : "ROOM", T_MID);
 }
 
 /* (Skiff phase 9) FLANGER's and PHASER's response at x of 0 .. 216 (low .. high), Q15 (32768: as the dry; up to
  * twice): FLANGER the comb of the dry and its copy, DEPTH more teeth, FEEDBACK sharper and higher; PHASER the two
  * notches of its four stages, DEPTH wider, FEEDBACK a peak beside each */
+/* Sketches of the effect, across time or frequency as the caption describes. */
+static const int8_t CHO_SKETCH[][13] = {
+    [CM_RESO - CM_RESO]      = {0, 0, 1, 2, 5, 13, 31, 13, 5, 2, 1, 0, 0},
+    [CM_VOWEL - CM_RESO]     = {0, 1, 5, 26, 9, 4, 4, 8, 31, 10, 3, 1, 0},
+    [CM_TAPE_ECHO - CM_RESO] = {31, 7, 0, 0, 31, 7, 0, 0, 31, 7, 0, 0, 0},
+    [CM_TRANSIENT - CM_RESO] = {0, 0, 0, 31, 20, 13, 8, 5, 3, 2, 1, 0, 0},
+    [CM_PALME - CM_RESO]     = {0, 2, 27, 4, 2, 30, 4, 2, 23, 4, 1, 0, 0},
+    [CM_PING_PONG - CM_RESO] = {31, 7, 0, 0, -31, -7, 0, 0, 31, 7, 0, 0, 0},
+    [CM_CLOUDS - CM_RESO]    = {0, 7, 15, 25, 18, 25, 19, 14, 20, 13, 8, 4, 0},
+};
+static const char *const CHO_CAPTION[] = {
+    "THREE MOVING TAPS",
+    "TUNED PEAK",
+    "TWO FORMANTS",
+    "WOW AND FLUTTER",
+    "ATTACK ACCENT",
+    "THREE TUNED TAPS",
+    "MONO SPLIT ECHOES",
+    "GRAIN OVERLAP",
+};
+
 static int32_t pg_cho_resp(uint32_t mode, int32_t x)
 {
     int32_t fb = song.g[G_CFDBK], dp = song.g[G_CDEPTH], v, k, h;
+    if (mode >= CM_RESO && mode <= CM_CLOUDS) {
+        int32_t rate = song.g[G_CRATE], gain = 48 + fb / 2;
+        if (mode == CM_RESO || mode == CM_PALME) {
+            x += 32 - rate / 2;
+        } else if (mode == CM_VOWEL || mode == CM_CLOUDS) {
+            int32_t vowel = mode == CM_VOWEL;
+            x = ((x - 108) * (96 + (vowel ? dp / 2 : rate)) >> 7) + (vowel ? 108 : 92 + dp / 4);
+        } else if (mode == CM_TRANSIENT) {
+            gain = (dp + 1) * (fb + 1) >> 7;
+        } else {
+            int32_t tap = DLY_6TH[song.g[G_DTIME]];
+            x = x * 72 / (16 + tap / 2);
+            if (x > 216)
+                x = 216;
+            gain = 97 - x * (127 - song.g[G_DFDBK]) / 288;
+        }
+        x = clamp(x, 0, 216);
+        const int8_t *shape = CHO_SKETCH[mode - CM_RESO];
+        uint32_t segment = (uint32_t)x / 18u;
+        int32_t a = shape[segment], r = x - (int32_t)segment * 18;
+        int32_t b = shape[segment < 12u ? segment + 1u : segment];
+        int32_t height = (a * 18 + (b - a) * r) * gain;
+        return mode == CM_PING_PONG ? 32768 + (height >> 1) : height;
+    }
     if (mode == 1u) {
         uint32_t n = 4u + (uint32_t)dp * 6u / 127u;
         v = sine_i((uint32_t)x * n * 9942053u + 0x40000000u);   /* (cos: 2^31 / 216 a px and tooth) */
@@ -173,7 +214,22 @@ static void graph_chorus(uint16_t c)
 {
     int32_t x, py = 74, a = song.g[G_CDEPTH] * 44 / 127, fb = song.g[G_CFDBK], b = a * fb / 127, ey;
     uint32_t inc = (0xFFFFFFFFu / 216u) * (uint32_t)(1 + song.g[G_CRATE] * 5 / 127), mode = (uint32_t)song.g[G_CMODE];
-    if (mode == 1u || mode == 2u) {
+    const char *caption = mode >= CM_ENSEMBLE && mode <= CM_CLOUDS
+        ? CHO_CAPTION[mode - CM_ENSEMBLE] : "DRY AND ITS DRIFTING COPY";
+    if (mode == CM_ENSEMBLE) {
+        /* Read the real LFO phase so the three delay taps move with their rate. */
+        uint32_t phase = ui_prefs & PREF_ANIM_OFF ? 0u : fx.cho_ph;
+        pg_hline(12, 228, 113, T_LINE);
+        for (x = 0; x < 3; ++x) {
+            int32_t tap = 48 + x * 72 + (sine_i(phase) * a >> 16);
+            cv_rect(tap - 1, 65, 3, 48, c);
+            phase += 0x55555555u;
+        }
+        pg_text(12, 16, caption, T_MID);
+        return;
+    }
+    int sketch = mode >= CM_RESO && mode <= CM_CLOUDS;
+    if (mode == CM_FLANGER || mode == CM_PHASER || sketch) {
         if (ux.crypt) {                              /* (CRYPT: ASCII art over its shade, 37 columns of 9 lines, a skull on
                                                       * its highest peak) */
             uint8_t L[37];
@@ -196,7 +252,8 @@ static void graph_chorus(uint16_t c)
             }
             pg_hline(12, 228, 84, T_LINE);           /* (the dry's level) */
         }
-        pg_text(12, 16, mode == 1u ? "THE DRY AND ITS COPY: A COMB, SWEPT" : "FOUR STAGES: TWO NOTCHES, SWEPT", T_MID);
+        pg_text(12, 16, sketch ? caption : mode == CM_FLANGER
+            ? "THE DRY AND ITS COPY: A COMB, SWEPT" : "FOUR STAGES: TWO NOTCHES, SWEPT", T_MID);
         return;
     }
     pg_hline(12, 228, 74, T_MID);
@@ -211,7 +268,7 @@ static void graph_chorus(uint16_t c)
         if (fb)
             cr_art(12, 34, 6, 8, L2, 37, T_MID);
         cr_snake(12, 34, 6, 8, L, 36, T_THEME, CR_EMBER);   /* (its head and tongue inside the frame) */
-        pg_text(12, 16, "DRY AND ITS DRIFTING COPY", T_MID);
+        pg_text(12, 16, caption, T_MID);
         return;
     }
     if (fb) {                                        /* ((Skiff phase 9) FEEDBACK: the copy's copy, fainter, behind: NEON a
@@ -243,7 +300,7 @@ static void graph_chorus(uint16_t c)
     } else if (ux.quark) {
         qk_disc(228, ey, 3, T_ACCENT);
     }
-    pg_text(12, 16, "DRY AND ITS DRIFTING COPY", T_MID);
+    pg_text(12, 16, caption, T_MID);
 }
 
 /* (Skiff phase 9) FX > DRIVE: the TYPE's transfer at the DRIVE, as fx.c track_dist shapes it (its low cut and tone left
@@ -570,6 +627,40 @@ static void graph_osc(const track_t *t, uint16_t c)
     int32_t mix = t->p[P_E2], det = t->p[P_E1], x, py = 0, py2 = 0;
     char b[40], v[12];
     const char *unit;
+    if (t->p[P_E0] >= AW_SUPERSAW && t->p[P_E0] <= AW_ARC) {
+        const char *name = N_ANALOG_WAVE[t->p[P_E0]];
+        pg_text(12, 16, name, T_MID);
+        pg_hline(12, 228, 74, T_LINE);
+        for (x = 12; x <= 228; ++x) {
+            uint32_t phase = (uint32_t)(x - 12) * cyc;
+            int32_t y = 74 - osc_shape(0, phase) * 25 / 1000;
+            if (t->p[P_E0] == AW_WAVETABLE) {
+                uint32_t frame = (t->p[P_E3] >= 64 ? 4u : 0u) + (uint32_t)mix / 43u;
+                y = 74 - soundplus_frame(frame, phase) / 1200;
+            } else if (t->p[P_E0] == AW_PALETTE) {
+                uint32_t pair = (uint32_t)t->p[P_E3] >> 3;
+                int32_t va = palette_wave(pair >> 2, phase, cyc);
+                int32_t vb = palette_wave(pair & 3u, phase * 2u, cyc * 2u);
+                y = 74 - (va + mulq15(vb - va, mix * 258)) / 1200;
+            } else if (t->p[P_E0] == AW_MIXTUR) {
+                y = 74 - (osc_shape(0, phase) + osc_shape(0, phase / 3u) / 2) / 52;
+            } else if (t->p[P_E0] == AW_BRASS) {
+                y = 74 - (osc_sine(phase) + osc_sine(phase * 2u) / 3) / 1800;
+            } else if (t->p[P_E0] == AW_ARC) {
+                uint32_t width = 0x80000000u - (uint32_t)t->p[P_E3] * 0x600000u;
+                y = 74 - osc_pulse(phase, cyc, width) / 1400;
+            } else {
+                int32_t sides = osc_shape(0, phase + (uint32_t)det * cyc / 16u) +
+                                osc_shape(0, phase - (uint32_t)det * cyc / 16u);
+                int32_t center = osc_shape(0, phase);
+                y = 74 - (center + mulq15((sides >> 1) - center, mix * 258)) / 40;
+            }
+            if (x > 12)
+                cv_line_t(x - 1, py, x, y, c, 2);
+            py = y;
+        }
+        return;
+    }
     if (ux.crypt) {                                  /* (Skiff C4) CRYPT: the wave as ASCII art (8 lines of 12 px), blood in
                                                       * its teeth; the second one faint */
         uint8_t L[37], L2[37];

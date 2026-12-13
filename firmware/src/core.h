@@ -6,6 +6,7 @@
  * engine (General MIDI map) on any part; the SAMPLE engine's PERC set is retired (drum_from_perc).
  * Sections: sizes, parameters, voices and engines, tracks and the song, system. */
 #include <stdint.h>
+#include "usb_audio_profile.h"
 
 /* ------------------------------------------------------------ sizes --- */
 #define NVOICE 16                /* voices per part ((2.5) 16: a chord's tails and the next chord, 8 before); the budget
@@ -156,6 +157,8 @@ enum {                          /* global parameters */
                                  * chorus too in the stereo ones. GSID 27: SKF4 holds it, the fixed layouts don't */
     G_COUNT
 };
+
+enum { CM_CHORUS, CM_FLANGER, CM_PHASER, CM_ENSEMBLE, CM_RESO, CM_VOWEL, CM_TAPE_ECHO, CM_TRANSIENT, CM_PALME, CM_PING_PONG, CM_CLOUDS };
 enum { DM_MONO, DM_STEREO, DM_PING };   /* G_DMODE */
 
 /* stored parameters of an older layout -> today's P_* order. A store keeps np = the P_COUNT it was

@@ -816,6 +816,8 @@ enum { S_HOME, S_HOME_IDLE, S_MESSAGE, S_MESSAGE_KEY, S_MESSAGE_NOFILE, S_PRESET
        S_MENU_SYNC, S_MENU_SYNC_R, S_MENU_PPQN, S_MENU_SYNCINV,                               /* MENU > AUDIO > SYNC OUT */
        S_SHIFT_SONG, S_HINT_FREE,                                                             /* (2.5) */
        S_KIT_TOO,                                                                             /* (2.8, #172) */
+       S_CHORUS_ENSEMBLE, S_CHORUS_RESO, S_CHORUS_VOWEL, S_CHORUS_TAPE,
+       S_CHORUS_TRANSIENT, S_CHORUS_PALME, S_CHORUS_PING, S_CHORUS_CLOUDS, S_CHORUS_ENSEMBLE_MOVED, S_REVERB_SHIMMER,
        S_MOCK_HOME, S_MOCK_PRESETS, S_MOCK_SEQ, S_MOCK_DRUM, S_MOCK_MIXER, S_MOCK_DIALOG, S_MOCK_MENU, S_COUNT };
 static const char *const S_NAME[S_COUNT] = {"home", "home_idle", "message", "message_key", "message_nofile", "presets", "presets_nofav", "user",
     "project", "lanes", "step", "pattern", "chance", "motion", "drum",
@@ -851,7 +853,9 @@ static const char *const S_NAME[S_COUNT] = {"home", "home_idle", "message", "mes
     "song_sound", "song_sounds", "song_chains", "song_chain_copy", "drum_kit_usr", "lanes_usr",
     "follow", "follow_scale", "follow_fit", "follow_off", "follow_wait", "free_take", "free_take_turned", "dly_mono", "dly_ping", "fx_delay", "fx_reverb", "fx_sends", "pattern_64", "song_strip", "project_new",
     "project_clear", "confirm_clear_song", "confirm_clear_trks", "insert_filter", "insert_filter_hp", "chord_strum",
-    "chord_strum_alt", "menu_sync", "menu_sync_r", "menu_ppqn", "menu_syncinv", "shift_song", "hint_free_take", "kit_too", "mock_home", "mock_presets", "mock_seq", "mock_drum", "mock_mixer", "mock_dialog", "mock_menu"};
+    "chord_strum_alt", "menu_sync", "menu_sync_r", "menu_ppqn", "menu_syncinv", "shift_song", "hint_free_take", "kit_too",
+    "chorus_ensemble", "chorus_reso", "chorus_vowel", "chorus_tape",
+    "chorus_transient", "chorus_palme", "chorus_ping", "chorus_clouds", "chorus_ensemble_moved", "reverb_shimmer", "mock_home", "mock_presets", "mock_seq", "mock_drum", "mock_mixer", "mock_dialog", "mock_menu"};
 
 /* the scenes of the UI design screens: the state the UI-redesign
  * prototype drew them from (its setup(): two pattern tracks, the drum pattern on track 4, a synthetic scope),
@@ -1065,8 +1069,19 @@ static void setup(int s)
         go_title("ENV 2"); break;
     case S_LANES_TUNE: drum(0); go_title("LANES"); ui.lane = 1; TSEL->p[P_LTUNE0 + 1] = 80; TSEL->p[P_LDECAY0 + 1] = -24;
         ui.hot_col = 2; ui.hot_t = 30; break;
-    case S_REVERB_HALL: go_page(GR_REVERB); song.g[G_RTYPE] = 2; ui.hot_col = 0; ui.hot_t = 30; break;
+    case S_REVERB_HALL: case S_REVERB_SHIMMER:
+        go_page(GR_REVERB); song.g[G_RTYPE] = s == S_REVERB_SHIMMER ? 3 : 2; ui.hot_col = 0; ui.hot_t = 30; break;
     case S_CHORUS_FB: go_title("CHORUS"); song.g[G_CFDBK] = 70; ui.hot_col = 3; ui.hot_t = 30; break;
+    case S_CHORUS_ENSEMBLE: case S_CHORUS_RESO: case S_CHORUS_VOWEL: case S_CHORUS_TAPE:
+    case S_CHORUS_TRANSIENT: case S_CHORUS_PALME: case S_CHORUS_PING: case S_CHORUS_CLOUDS:
+    case S_CHORUS_ENSEMBLE_MOVED:
+        go_title("CHORUS");
+        fx.cho_ph = s == S_CHORUS_ENSEMBLE_MOVED ? 0x40000000u : 0;
+        song.g[G_CMODE] = s == S_CHORUS_ENSEMBLE_MOVED ? CM_ENSEMBLE : (int16_t)(CM_ENSEMBLE + s - S_CHORUS_ENSEMBLE);
+        song.g[G_CFDBK] = 60;
+        if (s == S_CHORUS_TAPE || s == S_CHORUS_PING)
+            song.g[G_DMODE] = DM_MONO;
+        break;
     case S_CHORUS_FLANGER: case S_CHORUS_PHASER:
         go_title("CHORUS"); song.g[G_CMODE] = (int16_t)(s == S_CHORUS_FLANGER ? 1 : 2); song.g[G_CFDBK] = 60;
         ui.hot_col = 2; ui.hot_t = 30; break;

@@ -2429,8 +2429,8 @@ function makeMockDevice(opt = {}) {
     E("ENGINE", ["ANALOG", "-", "PHASE", "LOFI", "SAMPLE", "VOICE", "TRIO", "WHEEL",
       "GRAIN", "PHYS", "DRUM", "NOISE", "FM6", "SLICE", "DRUM-X"], 0), E("SET", NGO, 0),
     E("CLRSQ", NGO, 0), E("INIT", NGO, 0),
-    E("TYPE", ["ROOM", "SPRING", "HALL"], 0),       /* G_RTYPE (id 24, was G_DRCH): the reverb's model ((Skiff phase 9) HALL) */
-    E("MODE", ["CHORUS", "FLANGER", "PHASER"], 0), D("FEEDBACK", F.PCT, 0, 127, 0),   /* 25, 26: (Skiff phase 9) the CHORUS bus
+    E("TYPE", ["ROOM", "SPRING", "HALL", "SHIMMER"], 0),       /* G_RTYPE (id 24, was G_DRCH): the reverb's model ((Skiff phase 9) HALL) */
+    E("MODE", ["CHORUS", "FLANGER", "PHASER", "ENSEMBLE", "RESO", "VOWEL", "TAPE ECHO", "TRANSIENT", "PALME", "PING PONG", "CLOUDS"], 0), D("FEEDBACK", F.PCT, 0, 127, 0),   /* 25, 26: (Skiff phase 9) the CHORUS bus
                                                        (G_CMODE, G_CFDBK; G_DRLVL, G_DRREV before: inert since 1.0) */
     E("DLY MODE", ["MONO", "STEREO", "PING"], 1),   /* 27: (2.5) the DELAY's MODE (G_DMODE, a new id; SKF4 holds it by GSID;
                                                      * the unit: GLO > DELAY's PRESETS; STEREO new, MONO the older) */
@@ -2439,7 +2439,7 @@ function makeMockDevice(opt = {}) {
   const RATIO = [".5", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "14", "16"];
   const P = (name, e, env = [10, 70, 90, 60], mono = 0, pat = 0, more = []) => ({ name, e, env, mono, pat, more });
   const ENG = [
-    { name: "ANALOG", titles: ["OSC", "FLT"], edit: [E("WAVE", ["SAW", "SQR", "TRI", "SIN", "PWM", "SYNC", "SUB"], 0), D("DETUNE", F.INT, 0, 127, 10, null, "ct"), D("MIX", F.PCT, 0, 127, 64),
+    { name: "ANALOG", titles: ["OSC", "FLT"], edit: [E("WAVE", ["SAW", "SQR", "TRI", "SIN", "PWM", "SYNC", "SUB", "SUPERSAW", "WAVETABLE", "PALETTE", "MIXTUR", "BRASSOPH", "ARC"], 0), D("DETUNE", F.INT, 0, 127, 10, null, "ct"), D("MIX", F.PCT, 0, 127, 64),
         D("NOISE", F.PCT, 0, 127, 0), D("CUTOFF", F.CUTOFF, 0, 127, 90), D("RES", F.PCT, 0, 127, 30), D("DRIVE", F.PCT, 0, 127, 0), D("KEYTRK", F.PCT, 0, 127, 64)],
       presets: [P("SAW LEAD", [0, 12, 64, 0, 90, 30, 10, 64], [4, 70, 100, 50], 1, 4), P("SOFT PAD", [0, 20, 64, 4, 60, 10, 0, 32], [80, 90, 110, 95], 0, 5),
         P("SQR BASS", [1, 0, 0, 0, 50, 70, 40, 64], [0, 60, 40, 30], 1, 2), P("PWM STR", [4, 8, 40, 0, 75, 20, 0, 48], [60, 80, 110, 85], 0, 5),
@@ -2462,7 +2462,31 @@ function makeMockDevice(opt = {}) {
         P("DRIVE BASS", [0, 14, 64, 0, 62, 20, 10, 64], [0, 64, 64, 25], 1, 0, [[95, 1], [96, -32]]),
         /* (1.3, from Felucca) WAVE SYNC and SUB */
         P("HARD SYNC", [5, 36, 96, 0, 88, 24, 12, 64], [2, 70, 96, 40], 1, 0, [[7, 44], [38, 20]]),
-        P("SUB SAW", [6, 0, 80, 0, 70, 22, 6, 64], [0, 60, 110, 22], 1)] },
+        P("SUB SAW", [6, 0, 80, 0, 70, 22, 6, 64], [0, 60, 110, 22], 1),
+        P("VELVET PAD", [7, 18, 86, 17, 68, 10, 0, 41], [77, 90, 111, 91], 0),
+        P("MIDNIGHT STR", [7, 22, 83, 28, 84, 8, 0, 48], [58, 83, 117, 80], 0),
+        P("NEO SOUL", [7, 12, 54, 15, 77, 22, 0, 53], [16, 76, 82, 62], 0),
+        P("WARM ANALOG", [7, 15, 64, 7, 52, 9, 10, 43], [28, 79, 109, 51], 0),
+        P("SLOW MOTION", [7, 34, 91, 68, 65, 12, 0, 52], [105, 100, 106, 97], 0),
+        P("CITY LIGHTS", [7, 20, 72, 37, 99, 26, 6, 60], [14, 60, 96, 55], 0),
+        P("DREAM LEAD", [7, 25, 96, 19, 94, 23, 13, 66], [13, 83, 118, 62], 1),
+        P("SOFT HORIZON", [7, 9, 87, 42, 56, 6, 0, 30], [87, 88, 98, 105], 0),
+        P("PRISM KEYS", [8, 13, 92, 70, 117, 12, 0, 39], [2, 83, 43, 57], 0),
+        P("DIGITAL SILK", [8, 31, 84, 101, 89, 10, 0, 51], [34, 83, 98, 68], 0),
+        P("MOON BASS", [8, 10, 68, 0, 49, 22, 10, 23], [2, 65, 100, 32], 1),
+        P("CRYSTAL PAD", [8, 34, 107, 74, 120, 9, 0, 41], [67, 90, 111, 90], 0),
+        P("MORPH KEYS", [8, 45, 68, 26, 91, 17, 0, 45], [7, 72, 65, 63], 0),
+        P("AIR LEAD", [8, 60, 63, 97, 108, 12, 6, 55], [18, 79, 105, 62], 1),
+        P("OCEAN TXTR", [8, 73, 105, 116, 80, 11, 0, 42], [94, 101, 102, 98], 0),
+        P("SOFT DIGITAL", [8, 20, 72, 34, 73, 10, 0, 36], [24, 85, 96, 71], 0),
+        P("SUNDAY KEYS", [9, 7, 62, 24, 96, 16, 0, 54], [4, 78, 69, 51], 0),
+        P("VELVET CHOIR", [9, 14, 68, 56, 72, 10, 0, 43], [62, 86, 113, 86], 0),
+        P("LATE STRINGS", [9, 24, 74, 80, 90, 11, 0, 50], [60, 92, 116, 88], 0),
+        P("GOSPEL LAYR", [9, 8, 91, 40, 117, 9, 0, 63], [6, 89, 99, 61], 0),
+        P("SMOOTH BRASS", [9, 6, 64, 88, 68, 32, 15, 65], [33, 76, 105, 49], 0),
+        P("DREAM ORCH", [9, 13, 74, 112, 95, 15, 0, 47], [83, 95, 110, 99], 0),
+        P("CINEMA AIR", [9, 32, 75, 32, 79, 8, 0, 42], [98, 95, 96, 103], 0),
+        P("MIDNIGHT EP", [9, 3, 49, 8, 108, 11, 0, 48], [1, 83, 67, 60], 0)] },
     /* 1: reserved (DIGITAL, retired: src/fm4_convert.c ENG_FM4_GONE; its sounds load as FM6, FM4 above) */
     { name: "-", titles: ["-", "-"], edit: [D("-", F.INT, 0, 7, 0), D("-", F.INT, 0, 14, 1), D("-", F.INT, 0, 14, 1),
         D("-", F.INT, 0, 14, 1), D("-", F.PCT, 0, 127, 60), D("-", F.INT, 0, 127, 60), D("-", F.PCT, 0, 127, 0), NONE],
@@ -2543,7 +2567,7 @@ function makeMockDevice(opt = {}) {
         P("PIANO HAZE", [0, 20, 100, 80, 0, 50, 20, 90], [70, 90, 120, 100]),
         P("SAX DRONE", [3, 60, 120, 90, -12, 20, 10, 80], [90, 90, 127, 100]),
         P("SCATTER", [2, 64, 40, 70, 12, 50, 0, 110], [0, 70, 100, 50])] },
-    { name: "PHYS", titles: ["BODY", "EXCITE"], edit: [E("MODEL", ["MODAL", "STRNG", "MEMB", "SYMP"], 0), D("STRUCT", F.PCT, 0, 127, 64),
+    { name: "PHYS", titles: ["BODY", "EXCITE"], edit: [E("MODEL", ["MODAL", "STRNG", "MEMB", "SYMP", "RESERVED", "MALLET"], 0), D("STRUCT", F.PCT, 0, 127, 64),
         D("BRIGHT", F.PCT, 0, 127, 80), D("DAMP", F.PCT, 0, 127, 80), D("POS", F.PCT, 0, 127, 20), D("ACCENT", F.PCT, 0, 127, 90),
         D("BOW", F.PCT, 0, 127, 0), D("EXCITE", F.PCT, 0, 127, 0)],
       presets: [P("BELL TREE", [0, 70, 100, 106, 12, 100, 0, 6], [0, 100, 127, 96], 0, 7), P("MARIMBA", [0, 116, 38, 40, 24, 90, 0, 30], [0, 90, 127, 52], 0, 6),
@@ -2554,7 +2578,15 @@ function makeMockDevice(opt = {}) {
         /* (Skiff) the themes' sounds (src/eng_*.c) */
         P("HARPSICHORD", [1, 44, 112, 76, 10, 127, 0, 24], [0, 100, 127, 50]),
         /* (Skiff phase 9) more for every engine (src/eng_*.c) */
-        P("UPRIGHT", [1, 60, 60, 90, 20, 127, 0, 60], [0, 100, 127, 40], 1)] },
+        P("UPRIGHT", [1, 60, 60, 90, 20, 127, 0, 60], [0, 100, 127, 40], 1),
+        P("WARM MARIMBA", [5, 0, 50, 39, 64, 91, 0, 0], [0, 85, 127, 57], 0),
+        P("SOFT VIBES", [5, 16, 65, 70, 71, 82, 0, 0], [0, 92, 127, 69], 0),
+        P("AFR KALIMBA", [5, 32, 54, 47, 83, 100, 0, 6], [0, 88, 127, 52], 0),
+        P("MID HANDPAN", [5, 48, 75, 72, 89, 89, 0, 4], [0, 91, 127, 77], 0),
+        P("GLASS BELLS", [5, 80, 112, 76, 85, 101, 0, 7], [0, 95, 127, 79], 0),
+        P("STEEL DREAM", [5, 64, 88, 61, 72, 91, 0, 5], [0, 90, 127, 70], 0),
+        P("WOODEN KEYS", [5, 112, 80, 36, 96, 105, 0, 14], [0, 79, 127, 45], 0),
+        P("VELVET MALT", [5, 96, 61, 85, 55, 78, 0, 0], [1, 100, 127, 96], 0)] },
     { name: "DRUM", titles: ["KIT", "HIT"], edit: [E("KIT", ["STD", "66", "10", "77", "80", "10", "66", "55", "77", "DEEP", "TIGHT", "PERC",
         "USR1", "USR2", "USR3"], 0), D("PITCH", F.ST16, 0, 127, 64),   /* ((2.0, #35) USR1..3: a user sample slot as the kit) */
         D("TONE", F.PCT, 0, 127, 64), D("DECAY", F.PCT, 0, 127, 64), D("SNAP", F.PCT, 0, 127, 64), D("ACCENT", F.PCT, 0, 127, 100),

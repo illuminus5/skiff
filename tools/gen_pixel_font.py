@@ -172,8 +172,12 @@ def main():
     for name, scale, bold, band, rng, extras in FACES:
         codes, table, data, cy, ch, at = face(name, scale, bold, band, rng, extras, src)
         n = f"AF_{name}_PX"
+        if any(not (0 <= o < 8192 and -4 <= bx < 4 and 0 <= a < 512 and
+                    0 <= by < 128 and 0 <= bw < 256 and 0 <= bh < 256)
+               for o, a, bx, by, bw, bh in table):
+            raise ValueError(f"{name}: glyph metrics exceed the firmware's six-byte format")
         out.append(f"static const aag_t {n}_G[{len(table)}] = {{" +
-                   ", ".join(f"{{{o}, {a}, {bx}, {by}, {bw}, {bh}}}" for o, a, bx, by, bw, bh in table) + "};")
+                   ", ".join(f"{{{o}, {bx}, {a}, {by}, {bw}, {bh}}}" for o, a, bx, by, bw, bh in table) + "};")
         if not src:
             out.append(f"static const uint8_t {n}_DATA[{max(1, len(data))}] = {{" + ", ".join(str(b) for b in data) + "};")
         out.append(f"static const uint8_t {n}_EX[{max(1, len(extras))}] = {{" + (", ".join(str(c) for c in extras) or "0") + "};")

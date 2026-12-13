@@ -1751,6 +1751,9 @@ static uint32_t graph_signature(void)
         h ^= (ui.hot_t ? ui.hot_col + 1u : 0u) * 65537u;
     if (pg->graph == GR_LFO)                         /* (Skiff) the LFO as it runs: a px of its 2 s (lfo_view_at) */
         h ^= (t->lfo_t / (LFO_WIN / 216u) + 1u) * 2654435761u;
+    if (pg->graph == GR_CHORUS && song.g[G_CMODE] == CM_ENSEMBLE &&
+        song.g[G_CDEPTH] && !(ui_prefs & PREF_ANIM_OFF))
+        h ^= fx.cho_ph >> 26;
     if (pg->scope == SC_GLOBAL || pg->graph == GR_FXDLY || pg->graph == GR_FXREV)   /* (Skiff U5) GLO's buses and GLOBAL
                                                       * draw the song's settings; (2.5) FX > DELAY, REVERB too (a track's
                                                       * page: PRESETS' MODE card, the echoes, the tail) */

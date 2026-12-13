@@ -225,7 +225,7 @@ def build_app():
     flags = [*CFLAGS, *BOARD_DEFS[BOARD], "-Ifirmware/hal", "-Ifirmware/src", "-Ibuild/gen"]
     for flag in ("FELUCCA_FLASH", "FELUCCA_OTA", "FELUCCA_OTA_DRYRUN", "FELUCCA_OTA_RAMONLY", "FELUCCA_CDC",
                  "FELUCCA_UART", "FELUCCA_UAC", "FELUCCA_UAC_TONE", "FELUCCA_UAC_48K", "FELUCCA_ICONS", "FELUCCA_SLICE", "FELUCCA_FM4",
-                 "FELUCCA_CDC_DEFAULT", "FELUCCA_CPU2", "FELUCCA_CAST"):
+                 "FELUCCA_CDC_DEFAULT", "FELUCCA_CPU2", "FELUCCA_CAST", "FELUCCA_USB8"):
         v = os.environ.get(flag)    # unset: the default in firmware/src/felucca.c
         if v in ("0", "1"):
             flags.append(f"-D{flag}={v}")
@@ -424,6 +424,10 @@ def main():
         PRODUCT = BOARD_PREFIX[BOARD] + m[1] + m[2]
         VERSION = "v" + a.release.lower()      # e.g. v1.0, v1.1-rc1
         name = f"{stem}-{a.release}.fwsc"
+    if os.environ.get("FELUCCA_USB8") == "1":
+        if BOARD != "fm1" or os.environ.get("FELUCCA_UAC") == "0":
+            raise SystemExit("FELUCCA_USB8 requires FM-1 USB audio")
+        os.environ.setdefault("FELUCCA_ICONS", "0")  # leave flash space for the stems and DSP
     if a.console:                   # (2.7) the console in, the cast out: the FM-1's app fits (see the top)
         os.environ["FELUCCA_CDC"] = "1"
         os.environ.setdefault("FELUCCA_CAST", "0")

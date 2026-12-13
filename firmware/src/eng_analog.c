@@ -11,17 +11,53 @@
  *         every pair (OSC 2 alone at 127)
  *   SUB   OSC 1 a saw, OSC 2 a square an octave below it (detuned by DTN in cents as before): MIX (shown SUB) is the
  *         sub oscillator's level */
-static const char *const N_ANALOG_WAVE[] = {"SAW", "SQR", "TRI", "SIN", "PWM", "SYNC", "SUB"};
-enum { AW_SYNC = 5, AW_SUB = 6 };
+static const char *const N_ANALOG_WAVE[] = {"SAW", "SQR", "TRI", "SIN", "PWM", "SYNC", "SUB", "SUPERSAW", "WAVETABLE", "PALETTE", "MIXTUR", "BRASSOPH", "ARC"};
+enum { AW_SYNC = 5, AW_SUB, AW_SUPERSAW, AW_WAVETABLE, AW_PALETTE, AW_MIXTUR, AW_BRASS, AW_ARC };
 static const param_desc_t ANALOG_SYNC = {"SYNC", 0, 0, 127, 10, F_INT, 0};   /* DTN's range and default */
 static const param_desc_t ANALOG_SUB = {"SUB", 0, 0, 127, 64, F_PCT, 0};      /* MIX's */
 
+static const param_desc_t ANALOG_DRIFT = {"DRIFT", 0, 0, 127, 0, F_PCT, 0};
+static const param_desc_t ANALOG_WARP = {"WARP", 0, 0, 127, 0, F_PCT, 0};
+static const param_desc_t ANALOG_POS = {"POSITION", 0, 0, 127, 64, F_PCT, 0};
+static const param_desc_t ANALOG_BANK = {"BANK", 0, 0, 127, 0, F_PCT, 0};
+static const param_desc_t ANALOG_UNDERTONES = {"LADDER", 0, 0, 127, 0, F_PCT, 0};
+static const param_desc_t ANALOG_SWEEP = {"SWEEP", 0, 0, 127, 10, F_PCT, 0};
+static const param_desc_t ANALOG_VIBRATO = {"VIBRATO", 0, 0, 127, 0, F_PCT, 0};
+static const param_desc_t ANALOG_CURRENT = {"CURRENT", 0, 0, 127, 10, F_PCT, 0};
+static const param_desc_t ANALOG_CARBON = {"CARBON", 0, 0, 127, 0, F_PCT, 0};
+static const param_desc_t ANALOG_PAIR = {"LAYERS", 0, 0, 127, 0, F_PCT, 0};
 static const param_desc_t *analog_desc(const track_t *t, uint32_t k)
 {
     if (k == 1u && t->p[P_E0] == AW_SYNC)
         return &ANALOG_SYNC;
     if (k == 2u && t->p[P_E0] == AW_SUB)
         return &ANALOG_SUB;
+    if (t->p[P_E0] == AW_SUPERSAW && k == 3u)
+        return &ANALOG_DRIFT;
+    if (t->p[P_E0] == AW_WAVETABLE) {
+        if (k == 1u)
+            return &ANALOG_WARP;
+        if (k == 2u)
+            return &ANALOG_POS;
+        if (k == 3u)
+            return &ANALOG_BANK;
+    }
+    if (t->p[P_E0] == AW_PALETTE && k == 3u)
+        return &ANALOG_PAIR;
+    if (t->p[P_E0] == AW_MIXTUR && k == 3u)
+        return &ANALOG_UNDERTONES;
+    if (t->p[P_E0] == AW_BRASS) {
+        if (k == 1u)
+            return &ANALOG_SWEEP;
+        if (k == 3u)
+            return &ANALOG_VIBRATO;
+    }
+    if (t->p[P_E0] == AW_ARC) {
+        if (k == 1u)
+            return &ANALOG_CURRENT;
+        if (k == 3u)
+            return &ANALOG_CARBON;
+    }
     return 0;
 }
 
@@ -36,6 +72,12 @@ static void analog_note_on(track_t *t, voice_t *v)
     v->s[0] = v->s[1] = 0;                            /* filter */
     if (!v->s[2])
         v->s[2] = 0x1234567 + (int32_t)v->age;        /* noise state */
+    if (t->p[P_E0] >= AW_SUPERSAW) {
+        v->ph[2] = v->ph[0] + 0x9e3779b9u;
+        v->s[5] = 0;
+        v->s[4] = (int32_t)(v->ph[0] + 0x715819cbu);
+        v->s[6] = t->p[P_E2] * 774;
+    }
     v->s[3] = 0;                                      /* SYNC: no restart pending */
 }
 
@@ -101,6 +143,21 @@ static __attribute__((noinline)) void analog_render_x(track_t *t, voice_t *v, in
     v->s[3] = jl;
 }
 
+/* For the normal MIDI range, skip both edge corrections when neither
+ * pulse edge lies within one sample of the phase wrap. */
+static inline int32_t analog_pwm(uint32_t phase, uint32_t step, uint32_t width)
+{
+#if defined(__APPLE__) && defined(__aarch64__)
+    uint32_t other = phase + width;
+    int32_t value = (int32_t)(phase >> 16) - (int32_t)(other >> 16);
+    if ((phase + step < step * 2u) | (other + step < step * 2u) | (step > 0x7FFFFFFFu))
+        value += blep(other, step) - blep(phase, step);
+    return value >> 1;
+#else
+    return osc_pulse(phase, step, width);
+#endif
+}
+
 /* WAVE 0..4: the loop as it always was */
 static inline __attribute__((always_inline)) void analog_osc(track_t *t, voice_t *v, int32_t *out, uint32_t n,
                                                              const vmod_t *m)
@@ -135,8 +192,8 @@ static inline __attribute__((always_inline)) void analog_osc(track_t *t, voice_t
             b = osc_sine(ph1);
             break;
         case 4:
-            a = osc_pulse(ph0, inc1, pw);
-            b = osc_pulse(ph1, inc2, pw);
+            a = analog_pwm(ph0, inc1, pw);
+            b = analog_pwm(ph1, inc2, pw);
             break;
         default:
             a = osc_saw(ph0, inc1);
@@ -168,12 +225,179 @@ static inline __attribute__((always_inline)) void analog_osc(track_t *t, voice_t
     v->s[1] = ic2;
     v->s[2] = nst;
 }
-static void analog_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const vmod_t *m)
+#include "soundplus_tables.h"
+
+static inline int32_t soundplus_frame(uint32_t frame, uint32_t phase)
+{
+    const int16_t *samples = SOUNDPLUS_WAVES[frame];
+    uint32_t index = phase >> 26;
+    int32_t fraction = (phase >> 18) & 255u;
+    int32_t a, b;
+    if (index < 32u) {
+        a = samples[index];
+        b = samples[index + 1u];
+    } else {
+        a = -samples[64u - index];
+        b = -samples[63u - index];
+    }
+    return a + ((b - a) * fraction >> 8);
+}
+
+static inline int32_t palette_wave(uint32_t wave, uint32_t phase, uint32_t step)
+{
+    switch (wave) {
+    case 0: return osc_sine(phase);
+    case 1: return osc_tri(phase);
+    case 2: return osc_saw(phase, step);
+    default: return osc_pulse(phase, step, 0x80000000u);
+    }
+}
+
+static __attribute__((noinline)) void analog_soundplus(track_t *t, voice_t *v, int32_t *out,
+                                                       uint32_t n, const vmod_t *m)
+{
+    const int16_t *p = t->p;
+    uint32_t wave = p[P_E0], phase = v->ph[0], side = v->ph[1], third = v->ph[2];
+    uint32_t step = m->inc;
+    uint32_t aux = cents_inc(m->pitch16, p[P_E1], m->fine);
+    uint32_t lower = cents_inc(m->pitch16, -p[P_E1], m->fine);
+    int32_t blend = p[P_E2] * 258;
+    uint32_t pair = (uint32_t)p[P_E3] >> 3;
+    uint32_t bank = pair >= 8u ? 4u : 0u;
+    int32_t morph = clamp(v->s[6], 0, 98301);
+    int32_t target = clamp(blend + (m->shape - 16384), 0, 32767) * 3;
+    int32_t morph_step = (target - morph) / (int32_t)CTL;
+    if (wave == AW_WAVETABLE)
+        v->s[6] = target;
+    /* The richest frame has four partials. Fade to sine before the fourth can alias. */
+    int32_t warp = p[P_E1] * 16;
+    int32_t detail = 32767 - clamp((int32_t)(step >> 12) - 65536 + warp * 8, 0, 32767);
+    int32_t cut = p[P_E4] * 256 + m->cutoff + (p[P_E7] * (v->pitch16 - 960) >> 4);
+    int32_t ic1 = v->s[0], ic2 = v->s[1];
+    tsvf_t filter;
+    tsvf_coef(&filter, cut, p[P_E5]);
+    if (wave == AW_SUPERSAW) {
+        uint32_t drift_phase = (uint32_t)v->s[5];
+        int32_t drift = (osc_sine(drift_phase) * p[P_E3]) >> 16;
+        aux += (uint32_t)((int32_t)(aux >> 15) * drift);
+        lower -= (uint32_t)((int32_t)(lower >> 15) * drift);
+        v->s[5] = (int32_t)(drift_phase + n * 31000u);
+    }
+    for (uint32_t i = 0; i < n; ++i) {
+        int32_t sample, y;
+        if (wave == AW_SUPERSAW) {
+            int32_t center = osc_saw(phase, step);
+            int32_t sides = (osc_saw(side, aux) + osc_saw(third, lower)) >> 1;
+            sample = center + mulq15(sides - center, blend);
+        } else if (wave == AW_WAVETABLE) {
+            uint32_t frame = bank + (uint32_t)(morph >> 15);
+            int32_t sine = osc_sine(phase);
+            uint32_t bent = phase + (uint32_t)(sine * warp);
+            int32_t a = soundplus_frame(frame, bent);
+            int32_t b = soundplus_frame(frame + 1u, bent);
+            int32_t table = a + mulq15(b - a, morph & 32767);
+            morph += morph_step;
+            sample = sine + mulq15(table - sine, detail);
+        } else {
+            int32_t a = palette_wave(pair >> 2, phase, step);
+            int32_t b = palette_wave(pair & 3u, side, aux);
+            sample = a + mulq15(b - a, blend);
+        }
+        phase += step;
+        side += aux;
+        third += lower;
+        if (p[P_E6])
+            sample = softclip(sample + mulq15(sample, p[P_E6] * 130));
+        y = soft_knee(tsvf_lp(&filter, sample >> 1, &ic1, &ic2), 16000);
+        out[i] += voice_amp(y * 2, m, i) * 2;
+    }
+    v->ph[0] = phase;
+    v->ph[1] = side;
+    v->ph[2] = third;
+    v->s[0] = ic1;
+    v->s[1] = ic2;
+}
+
+/* Original Skiff voiced extensions. Three independent undertones, a lip-like
+ * envelope-driven harmonic sweep, and a bounded, pitch-locked arc waveform. */
+static __attribute__((noinline)) void analog_voiced(track_t *t, voice_t *v, int32_t *out,
+                                                    uint32_t n, const vmod_t *m)
+{
+    static const uint8_t dividers[4][3] = {{2, 3, 5}, {2, 4, 6}, {3, 4, 7}, {2, 5, 8}};
+    const int16_t *p = t->p;
+    uint32_t mode = (uint32_t)p[P_E0], f = m->inc, phase = v->ph[0];
+    if (mode == AW_MIXTUR && p[P_E1])
+        f = cents_inc(m->pitch16, p[P_E1], m->fine);
+    uint32_t side = v->ph[1], third = v->ph[2], low = (uint32_t)v->s[4];
+    const uint8_t *ratios = dividers[(uint32_t)clamp(p[P_E3], 0, 127) >> 5];
+    uint32_t df1 = f / ratios[0], df2 = f / ratios[1], df3 = f / ratios[2];
+    int32_t w1 = clamp(((int32_t)(df1 >> 10) - 2380) * 23, 0, 32767);
+    int32_t w2 = clamp(((int32_t)(df2 >> 10) - 2380) * 23, 0, 32767);
+    int32_t w3 = clamp(((int32_t)(df3 >> 10) - 2380) * 23, 0, 32767);
+    int32_t amount = p[P_E2] * 258;
+    tsvf_t filter;
+    int32_t z1 = v->s[0], z2 = v->s[1];
+    int32_t cut = p[P_E4] * 256 + m->cutoff + (p[P_E7] * (v->pitch16 - 960) >> 4);
+    tsvf_coef(&filter, cut, p[P_E5]);
+    if (mode == AW_BRASS) {
+        uint32_t lfo = (uint32_t)v->s[5];
+        int32_t vibrato = (osc_sine(lfo) * p[P_E3]) >> 17;
+        f += (uint32_t)((int32_t)(f >> 15) * vibrato);
+        v->s[5] = (int32_t)(lfo + n * 487000u);
+    }
+    for (uint32_t i = 0; i < n; ++i) {
+        int32_t tone;
+        if (mode == AW_MIXTUR) {
+            int32_t sub = mulq15(osc_saw(side, df1), w1) +
+                          mulq15(osc_saw(third, df2), w2) +
+                          mulq15(osc_saw(low, df3), w3);
+            int32_t top = osc_saw(phase, f);
+            tone = top + mulq15((sub >> 2) - top, amount);
+        } else if (mode == AW_BRASS) {
+            int32_t sine = osc_sine(phase);
+            int32_t brightness = clamp((amount >> 1) + (amp_at(m, i) * p[P_E1] >> 8), 0, 24576);
+            int32_t harmonic = f < 0x26000000u ? osc_sine(phase * 3u) >> 1 : 0;
+            tone = (sine >> 1) + mulq15(harmonic, brightness);
+            if (f < 0x38000000u)
+                tone += mulq15(osc_sine(phase * 2u) >> 1, brightness >> 1);
+        } else {
+            uint32_t width = 0x80000000u - (uint32_t)p[P_E3] * 0x600000u;
+            int32_t sine = osc_sine(phase), arc = osc_pulse(phase, f, width);
+            tone = sine + mulq15(arc - sine, amount);
+            if (p[P_E1])
+                tone = softclip(tone + mulq15(tone, p[P_E1] * 190));
+        }
+        int32_t y = soft_knee(tsvf_lp(&filter, tone >> 1, &z1, &z2), 16000);
+        out[i] += voice_amp(y * 2, m, i) * 2;
+        phase += f;
+        side += df1;
+        third += df2;
+        low += df3;
+    }
+    v->ph[0] = phase;
+    v->ph[1] = side;
+    v->ph[2] = third;
+    v->s[4] = (int32_t)low;
+    v->s[0] = z1;
+    v->s[1] = z2;
+}
+
+static __attribute__((noinline)) void analog_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const vmod_t *m)
 {
     if (t->p[P_E0] >= AW_SYNC)
         analog_render_x(t, v, out, n, m);
     else
         analog_osc(t, v, out, n, m);
+}
+
+static void analog_select(track_t *t, voice_t *v, int32_t *out, uint32_t n, const vmod_t *m)
+{
+    if (t->p[P_E0] >= AW_MIXTUR)
+        analog_voiced(t, v, out, n, m);
+    else if (t->p[P_E0] >= AW_SUPERSAW)
+        analog_soundplus(t, v, out, n, m);
+    else
+        analog_render(t, v, out, n, m);
 }
 
 static const preset_t ANALOG_PRESETS[] = {
@@ -206,13 +430,37 @@ static const preset_t ANALOG_PRESETS[] = {
     /* (1.3) WAVE SYNC: the envelope sweeps the synced saw (ENV DEST SHAPE); SUB: a saw on its square an octave down */
     {"HARD SYNC", {5, 36, 96, 0, 88, 24, 12, 64}, {2, 70, 96, 40}, 16, 1, FX(0, 15, 40, 30), MORE({P_ED_SHP, 44}, {P_GLIDE, 20}), TAG(PT_LEAD)},
     {"SUB SAW", {6, 0, 80, 0, 70, 22, 6, 64}, {0, 60, 110, 22}, 20, 1, FX(0, 0, 5, 10), TAG(PT_BASS)},
+    {"VELVET PAD", {AW_SUPERSAW, 18, 86, 17, 68, 10, 0, 41}, {77, 90, 111, 91}, 0, 0, FX(0, 55, 15, 58), TAG(PT_PAD)},
+    {"MIDNIGHT STR", {AW_SUPERSAW, 22, 83, 28, 84, 8, 0, 48}, {58, 83, 117, 80}, 0, 0, FX(0, 68, 14, 47), TAG(PT_PAD)},
+    {"NEO SOUL", {AW_SUPERSAW, 12, 54, 15, 77, 22, 0, 53}, {16, 76, 82, 62}, 0, 0, FX(0, 40, 15, 41), TAG(PT_KEYS)},
+    {"WARM ANALOG", {AW_SUPERSAW, 15, 64, 7, 52, 9, 10, 43}, {28, 79, 109, 51}, 0, 0, FX(0, 23, 9, 24), TAG(PT_PAD)},
+    {"SLOW MOTION", {AW_SUPERSAW, 34, 91, 68, 65, 12, 0, 52}, {105, 100, 106, 97}, 0, 0, FX(0, 65, 20, 78), TAG(PT_PAD)},
+    {"CITY LIGHTS", {AW_SUPERSAW, 20, 72, 37, 99, 26, 6, 60}, {14, 60, 96, 55}, 0, 0, FX(0, 47, 36, 45), TAG(PT_KEYS)},
+    {"DREAM LEAD", {AW_SUPERSAW, 25, 96, 19, 94, 23, 13, 66}, {13, 83, 118, 62}, 0, 1, FX(6, 45, 45, 53), TAG(PT_LEAD)},
+    {"SOFT HORIZON", {AW_SUPERSAW, 9, 87, 42, 56, 6, 0, 30}, {87, 88, 98, 105}, 0, 0, FX(0, 59, 20, 75), TAG(PT_PAD)},
+    {"PRISM KEYS", {AW_WAVETABLE, 13, 92, 70, 117, 12, 0, 39}, {2, 83, 43, 57}, 0, 0, FX(0, 25, 25, 45), TAG(PT_KEYS)},
+    {"DIGITAL SILK", {AW_WAVETABLE, 31, 84, 101, 89, 10, 0, 51}, {34, 83, 98, 68}, 0, 0, FX(0, 45, 17, 50), TAG(PT_PAD)},
+    {"MOON BASS", {AW_WAVETABLE, 10, 68, 0, 49, 22, 10, 23}, {2, 65, 100, 32}, 0, 1, FX(3, 10, 5, 14), TAG(PT_BASS)},
+    {"CRYSTAL PAD", {AW_WAVETABLE, 34, 107, 74, 120, 9, 0, 41}, {67, 90, 111, 90}, 0, 0, FX(0, 55, 32, 72), TAG(PT_PAD)},
+    {"MORPH KEYS", {AW_WAVETABLE, 45, 68, 26, 91, 17, 0, 45}, {7, 72, 65, 63}, 0, 0, FX(0, 34, 25, 38), TAG(PT_KEYS)},
+    {"AIR LEAD", {AW_WAVETABLE, 60, 63, 97, 108, 12, 6, 55}, {18, 79, 105, 62}, 0, 1, FX(0, 31, 41, 52), TAG(PT_LEAD)},
+    {"OCEAN TXTR", {AW_WAVETABLE, 73, 105, 116, 80, 11, 0, 42}, {94, 101, 102, 98}, 0, 0, FX(0, 64, 55, 74), TAG(PT_FX)},
+    {"SOFT DIGITAL", {AW_WAVETABLE, 20, 72, 34, 73, 10, 0, 36}, {24, 85, 96, 71}, 0, 0, FX(0, 24, 14, 50), TAG(PT_PAD)},
+    {"SUNDAY KEYS", {AW_PALETTE, 7, 62, 24, 96, 16, 0, 54}, {4, 78, 69, 51}, 0, 0, FX(0, 34, 18, 47), TAG(PT_KEYS)},
+    {"VELVET CHOIR", {AW_PALETTE, 14, 68, 56, 72, 10, 0, 43}, {62, 86, 113, 86}, 0, 0, FX(0, 68, 20, 70), TAG(PT_PAD)},
+    {"LATE STRINGS", {AW_PALETTE, 24, 74, 80, 90, 11, 0, 50}, {60, 92, 116, 88}, 0, 0, FX(0, 50, 25, 57), TAG(PT_PAD)},
+    {"GOSPEL LAYR", {AW_PALETTE, 8, 91, 40, 117, 9, 0, 63}, {6, 89, 99, 61}, 0, 0, FX(0, 40, 20, 55), TAG(PT_KEYS)},
+    {"SMOOTH BRASS", {AW_PALETTE, 6, 64, 88, 68, 32, 15, 65}, {33, 76, 105, 49}, 0, 0, FX(4, 20, 12, 35), TAG(PT_LEAD)},
+    {"DREAM ORCH", {AW_PALETTE, 13, 74, 112, 95, 15, 0, 47}, {83, 95, 110, 99}, 0, 0, FX(0, 63, 23, 78), TAG(PT_PAD)},
+    {"CINEMA AIR", {AW_PALETTE, 32, 75, 32, 79, 8, 0, 42}, {98, 95, 96, 103}, 0, 0, FX(0, 57, 44, 80), TAG(PT_PAD)},
+    {"MIDNIGHT EP", {AW_PALETTE, 3, 49, 8, 108, 11, 0, 48}, {1, 83, 67, 60}, 0, 0, FX(0, 31, 15, 40), TAG(PT_KEYS)},
 };
 
 static const engine_t ENG_ANALOG = {
     .name = "ANALOG",
     .page_title = {"OSC", "FLT"},
     .edit = {
-        {"WAVE", N_ANALOG_WAVE, 0, 6, 0, F_ENUM, 0},   /* ((1.3) SYNC SUB appended) */
+        {"WAVE", N_ANALOG_WAVE, 0, AW_ARC, 0, F_ENUM, 0},   /* ((1.3) SYNC SUB appended) */
         {"DETUNE", 0, 0, 127, 10, F_INT, U_CT},
         {"MIX", 0, 0, 127, 64, F_PCT, 0},
         {"NOISE", 0, 0, 127, 0, F_PCT, 0},
@@ -224,7 +472,7 @@ static const engine_t ENG_ANALOG = {
     .presets = ANALOG_PRESETS,
     .npresets = NELEM(ANALOG_PRESETS),
     .note_on = analog_note_on,
-    .render = analog_render,
+    .render = analog_select,
     .desc = analog_desc,
     .knob = {P_E4, P_E5, P_ATK, P_REL},
     .keep = 0x03,                /* the filter */
