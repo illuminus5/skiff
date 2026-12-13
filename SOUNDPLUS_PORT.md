@@ -58,3 +58,9 @@ The built app uses 581,488 of 581,564 bytes, leaving 76 bytes of flash. Static d
 The responsive-FX build filled the 581,564-byte app slot. The flash headroom build stores the same glyph offsets, bearings, advances and dimensions in six-byte records. The compressed bitmap data, font metrics, engine and effect code, preset values, controls and eight-channel map are preserved.
 
 The verified FM-1 application is 580,168 bytes, freeing 1,396 bytes. The 3,948 panel references and 208 audio renders matched. The existing target budgets and the simulated upgrade and rollback checks passed. The host CPU regression still reports the five entries that also exceeded budget on stock Skiff 2.8. No firmware was written to the instrument during this work.
+
+### Accepted baseline
+
+On December 13, 2026, the FM-1 rebooted after installing the flash headroom build and macOS enumerated eight USB inputs at 44.1 kHz. The user confirmed the panel looked and sounded the same. The local Git tag `soundplus-2.8-baseline` pins the tested source at `3066f34`.
+
+The firmware is [skiff-2.8-soundplus-usb8-flash-space.fwsc](build/soundplus-usb8-flash-space/skiff-2.8-soundplus-usb8-flash-space.fwsc). Its SHA-256 is `7e6079194f040e17972253cd0976b05cd63a2e05eef514ab3b65bafe8d7e7b6d`. The instrument's pre-update backup is in the same build directory.
