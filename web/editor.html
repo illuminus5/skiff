@@ -4461,14 +4461,14 @@ const pPan = () => pById("PAN", 39), pMute = () => pById("MUTE", 40), pRev = () 
 
 /* -------------------------------------------------------------- MIDI --- */
 let connecting = false;
-async function connect() {
+async function connect(quiet = false) {          /* (quiet: the Screen tab's probe below, in the background) */
   if (connecting || dev) return;
   connecting = true;
   let connectedDevice = null;
   wantConnected = true;
   if (!MOCK && !navigator.requestMIDIAccess) { connecting = false; sayK("nomidi"); return; }
-  $("connect").disabled = true;
-  sayK("connecting");
+  if (!quiet) $("connect").disabled = true;
+  if (!quiet) sayK("connecting");
   try {
     if (!access) {
       if (MOCK) { mock = makeMockDevice({ legacy: QS.get("legacy") === "1" }); access = mock.access; }
@@ -4500,7 +4500,7 @@ async function connect() {
       l.closed = true;
       i.onmidimessage = null;
     }
-    if (!link) { sayK("nodevice"); return; }
+    if (!link) { if (!quiet) sayK("nodevice"); return; }
     dev = { link, input, output, info: null, pdesc: [], gdesc: [], names: [], dump: null, steps: [], slotUsed: [null, null, null, null],
       keys: null, watch: false, bank: null };
     connectedDevice = dev;
@@ -4512,11 +4512,11 @@ async function connect() {
     if (connectedDevice && connectedDevice === dev) { /* an old connection must not close a replacement */
       const timeout = /^timeout/.test(e.message);
       disconnect();
-      sayK(timeout ? "noreply" : "error", timeout ? "" : e.message);
+      if (!quiet) sayK(timeout ? "noreply" : "error", timeout ? "" : e.message);
     }
   } finally {
     connecting = false;
-    $("connect").disabled = false;
+    if (!quiet) $("connect").disabled = false;
   }
 }
 
@@ -7678,7 +7678,7 @@ $("fm6export").addEventListener("click", () => downloadBytes(`${fileSlug(FM6.nam
    the copy, and so does every request this page sends (scrSent): the copy runs it at the unit's R (the unit's
    editor.c, compiled in), so what the other tabs change, the copy changes too. */
 const scr = { state: "idle", wasm: null, wasmName: "", copy: null, queue: [], seq: -1, lost: 0, log: false, pump: 0, timer: 0,
-  draws: -1, sayAt: 0, wake: null, recAt: 0, pumpAt: 0, quiet: 0 };   /* state: idle; prep (backup, restart); back
+  draws: -1, sayAt: 0, wake: null, recAt: 0, pumpAt: 0, quiet: 0, probe: 0, busy: false };   /* state: idle; prep (backup, restart); back
                                                     (restarting); start; on. recAt: the last record's time; pumpAt:
                                                     the last pump's; quiet: since when no record has come (scrPump) */
 const scrCtx = $("scr-screen").getContext("2d"), scrImg = scrCtx.createImageData(240, 240);
@@ -7934,6 +7934,32 @@ async function scrStop(msg, tell = true, bad = true) {
 function scrDisconnected() {
   if (scr.state === "prep" || scr.state === "start" || scr.state === "on") scrStop(t("scrLost"), false);
 }
+/* While the tab waits for the unit's restart ("back"): Chrome's Web MIDI fires statechange when
+   the unit's USB is back and connect() runs by itself; some hosts fire none at all (MIDIWeb's on
+   iOS, a WebKit app: the tab says DIDN'T COME BACK though the unit answers). Probe the unit
+   instead: the same ports answer INFO once it is up, and load() takes it from there (its
+   scrLoaded starts the cast). Ports that died for good: let the device go and scan again; a host
+   that keeps a stale port list: ask for the access once more. (test_web.mjs runs this one.) */
+/*SCR-RECONNECT-BEGIN*/
+function scrReconnect() {
+  if (scr.state !== "back") { scr.probe = 0; return; }
+  if (scr.busy) return;
+  if (dev) {
+    if (++scr.probe < 3) return;                   /* (Chrome's statechange takes ~1.5 s: not yet) */
+    sessionRequest(dev, req.info(), { timeout: 400, retries: 0, quiet: true }).then(() => {
+      scr.probe = 0;
+      scr.busy = true;
+      load(dev).catch(() => { /* (the probe tries again the next second) */ }).finally(() => { scr.busy = false; });
+    }, () => {
+      if (scr.probe > 15) { scr.probe = 0; disconnect("lost"); }   /* (the ports may be new: scan again) */
+    });
+  } else if (wantConnected) {
+    if (++scr.probe > 3) { scr.probe = 0; access = null; }   /* (a stale list: requestMIDIAccess again) */
+    connect(true);
+  }
+}
+setInterval(scrReconnect, 1000);
+/*SCR-RECONNECT-END*/
 /* (2.7) the panel round the screen (panel.js's drawing, beside this page, as Try Skiff's; loaded when Controls is first
    ticked): the FM-1's buttons, keys and knobs to press with the mouse, a finger or the keyboard. They go to the unit as
    PANEL (cmd 84, INFO 59 01 bit 1: editor.c ed_panel), one request at a time (the unit holds one SysEx frame), and the
