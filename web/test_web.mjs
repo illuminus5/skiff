@@ -2373,6 +2373,60 @@ async function updater() {
     "installer: (#156) both FM-1 start-up messages, Japanese and English, say to put the stock bootloader back after M-Flasher's m-bootloader");
 }
 
+/* ------------------------------------------------------ the Screen tab's reconnect --- */
+/* (Skiff 2.7) The cast's restart leaves the tab "back" for the unit's return. Chrome's Web MIDI
+   says it with statechange; some hosts (MIDIWeb's on iOS) fire none, so while the tab waits the
+   page probes the unit with INFO (web/editor.html, SCR-RECONNECT): the same ports answer once the
+   unit is up, load() takes it from there and its scrLoaded starts the cast. Here with stubs. */
+async function scrReconnectProbe() {
+  const beg = html.indexOf("/*SCR-RECONNECT-BEGIN*/"), end = html.indexOf("/*SCR-RECONNECT-END*/");
+  ok(beg > 0 && end > beg, "editor: the Screen tab's reconnect probe is marked");
+  const g = {
+    setInterval: (f) => { g.tick = f; return 1; },
+    console: { log() {}, debug() {}, error() {} },
+    dev: null, access: { sysexEnabled: true }, wantConnected: false,
+    down: true, loaded: 0, calls: [],
+    scr: { state: "idle", probe: 0, busy: false },
+    req: { info: () => ["info"] },
+    sessionRequest: () => g.down ? Promise.reject(new Error("timeout")) : Promise.resolve([]),
+    connect: async (q) => g.calls.push(["connect", q]),
+    disconnect: (k) => { g.calls.push(["disconnect", k]); g.dev = null; },   /* (the page's disconnect() lets dev go) */
+    load: () => new Promise((res) => { g.loaded++; g.loadDone = res; }),
+  };
+  const tick = vm.runInNewContext(html.slice(beg, end) + "\n;scrReconnect", g);
+  /* off the Screen tab's restart: nothing, and the probe count reset */
+  g.scr.state = "on"; g.dev = { up: true }; g.scr.probe = 9; g.calls = [];
+  tick();
+  ok(g.scr.probe === 0 && g.calls.length === 0, "scr: the probe is idle off the restart");
+  /* the unit is down: two seconds for Chrome's statechange, then probes that find nothing */
+  g.scr.state = "back"; g.calls = [];
+  tick(); tick();
+  ok(g.scr.probe === 2 && g.calls.length === 0, "scr: the probe waits two seconds for the statechange");
+  for (let n = 0; n < 13; n++) { tick(); await Promise.resolve(); }
+  ok(g.calls.length === 0, "scr: a unit still restarting is only probed");
+  tick(); await Promise.resolve();
+  ok(g.calls.length === 1 && g.calls[0][0] === "disconnect" && g.calls[0][1] === "lost" && g.dev === null,
+    "scr: sixteen seconds of nothing lets the device go for a new scan");
+  /* no device: scan again, quietly; a host that keeps a stale list is asked for the access again */
+  g.wantConnected = true; g.calls = [];
+  tick(); await Promise.resolve();
+  ok(g.calls.length === 1 && g.calls[0][0] === "connect" && g.calls[0][1] === true, "scr: with no device it scans again, quietly");
+  tick(); tick(); tick(); await Promise.resolve();
+  ok(g.access === null, "scr: three empty scans ask for the access again");
+  /* the unit answers INFO: one load, no second while it runs, and the probe stops past the restart */
+  g.down = false; g.dev = { back: true }; g.access = { sysexEnabled: true }; g.scr.probe = 0; g.loaded = 0; g.calls = [];
+  tick(); tick();                                  /* (the two quiet seconds first: probe < 3 probes nothing) */
+  tick(); await Promise.resolve();
+  ok(g.loaded === 1 && g.scr.busy === true, "scr: the unit's INFO answered: the editor loads, its scrLoaded starts the cast");
+  tick(); await Promise.resolve();
+  ok(g.loaded === 1, "scr: no second load while one is under way");
+  g.loadDone(); await new Promise((r) => setTimeout(r, 0));
+  ok(g.scr.busy === false, "scr: the load done, the probe may go on");
+  g.scr.state = "start";                         /* (the page's scrLoaded set it) */
+  tick();
+  ok(g.loaded === 1 && g.scr.probe === 0, "scr: the probe stops once the tab is past the restart");
+}
+
 await editorMock();
 await editorSamplePresets();
 /* (2.8, #170) the Screen tab in the background, from the page's own keepAlive, scrBackground, scrRecord, scrPump and
@@ -2533,6 +2587,7 @@ await editorFm4();
 editorTabs();
 editorIcons();
 learnPage();
+await scrReconnectProbe();
 samplesMatch();
 await packages();
 await updater();
