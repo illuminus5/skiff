@@ -65,6 +65,8 @@ export async function loadConverter(src) {
           const needs = !!x.conv_needs(id, was.length), r = rc.get(id);
           if (needs && (r === 4 || (r === 0 && left))) what = "kept as it was: the patterns are full";
           else if (needs && r !== 0) what = "refused, kept as it was";
+          else if (r && (id === 9 || id >= 16)) what = "refused, kept as it was";   // (never emptied: a chunk of a firmware
+                                                                                    // newer than this converter, or damaged)
           else if (needs || (id === 8 || id === 9 || id >= 16) && !sameBytes(conv, was)) { now = conv; what = was.length ? "converted" : "added"; }
         }
         if (now !== was) writeBack.push(id);
