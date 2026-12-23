@@ -6,7 +6,7 @@
 // the result a complete 2.0 archive.
 //   node web/conv/conv_test.mjs build/conv/conv.wasm DIR     (DIR: conv_test's conv_1x.json, conv_old*, conv_funa*)
 import { readFileSync } from "node:fs";
-import { readBackup } from "../fm1backup.js";
+import { readBackup, bkCrc } from "../fm1backup.js";
 import { loadConverter } from "./conv.js";
 
 let bad = 0;
@@ -21,6 +21,15 @@ const byId = (archive) => new Map(archive.objects.map((o) => [o.id, o]));
   check("a 1.x archive: nothing to write back, every object as it was",
         !r.writeBack.length && r.archive.objects.length === 29 && r.archive.objects.every((o, i) => o.data === a.objects[i].data) &&
         r.report.every((x) => x.what === "kept"));
+}
+{
+  const f = JSON.parse(readFileSync(`${dir}/conv_1x.json`, "utf8")), o = f.objects.find((x) => x.id >= 16 && x.id < 32 && x.size);
+  const b = Buffer.from(o.data, "base64"), k = [0, 1, 2, 3].find((i) => b[i * 888]);
+  b[k * 888 + 1] = 255;                             /* more parameters than this converter knows: a newer firmware's */
+  o.data = b.toString("base64"); o.crc = bkCrc(b);
+  const a = readBackup(JSON.stringify(f)), r = conv.convert(a), line = r.report.find((x) => x.id === o.id);
+  check("a pattern chunk the converter can't read: refused and kept as it was, never emptied",
+        line.what.startsWith("refused") && !r.writeBack.includes(o.id) && byId(r.archive).get(o.id).data === o.data);
 }
 {
   const a = load("conv_full.json"), r = conv.convert(a), line = r.report.find((x) => x.id === 2);

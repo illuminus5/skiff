@@ -3708,7 +3708,7 @@ const TEXT = {
     fm6NoFw: "このファームウェアには 6-OP FM（FM6）がありません。ファームウェアを更新すると使えます。",
     motion: "オートメーション", motionOn: "再生", motionClear: "オートメーションを消去", motionConfirm: "選択トラックのオートメーションを消しますか？", chance: "確率 %", ratchet: "ラチェット", flam: "フラム", cond: "条件", nudge: "ナッジ", motionStep: "ステップ", motionParam: "パラメーター", motionValue: "値", motionKind: "種類", motionLock: "ロック", motionAuto: "オート", motionRemoveConfirm: "%s を削除しますか？",
     backupTitle: "全体バックアップ", backupExport: "バックアップ保存", backupImport: "バックアップ復元", backupHelp: "現在の曲・A〜D・音色バンク・ユーザーサンプル・設定を、このパソコンへ保存。", backupOld: "全体バックアップには対応版への更新が必要です。", backupConfirm: "全体バックアップを復元しますか？ 現在の曲、保存データとサンプルを置き換えます。USBを抜かないでください。", backupWorking: "バックアップ処理中 ", backupDone: "バックアップを保存しました", backupRestored: "全体バックアップを復元しました",
-    backupConvert: "このバックアップには 2.0 より前のファームウェアのデータがあります。変換してから復元します:\n{list}", backupObjMusic: "現在の曲", backupObjSlot: "プロジェクト {n}", backupObjPresets: "ユーザー音色 {n}", backupObjFm6: "1.0 の FM6 バンク", backupObjPatches: "FM6 パッチ", backupObjPatterns: "パターン: 古いプロジェクトのステップ", backupRefused: "破損しているため変換できません。復元しません",
+    backupConvert: "このバックアップには 2.0 より前のファームウェアのデータがあります。変換してから復元します:\n{list}", backupObjMusic: "現在の曲", backupObjSlot: "プロジェクト {n}", backupObjPresets: "ユーザー音色 {n}", backupObjFm6: "1.0 の FM6 バンク", backupObjPatches: "FM6 パッチ", backupObjPatterns: "パターン: 古いプロジェクトのステップ", backupPatRefused: "パターン {a}-{b}: このエディターでは読めません（破損、または新しいファームウェアのデータ）。復元から除きます。エディターを再読み込みして、もう一度試してください", backupRefused: "破損しているため変換できません。復元しません",
     backupFull: "そのまま残します（本体では OLD FORMAT）: ステップを入れる空きパターンがありません。SAVE > PATTERNS で空けてからバックアップし、それを復元すると変換されます",
     backupNote: "注記: ",
     deviceDisplay: "本体の画面",
@@ -3879,7 +3879,7 @@ const TEXT = {
     fm6NoFw: "This firmware has no 6-OP FM (FM6). Update the firmware to use it.",
     motion: "Automation", motionOn: "Play automation", motionClear: "Clear automation", motionConfirm: "Clear this track's automation?", chance: "Chance %", ratchet: "Ratchet", flam: "Flam", cond: "Cond", nudge: "Nudge", motionStep: "Step", motionParam: "Parameter", motionValue: "Value", motionKind: "Kind", motionLock: "LOCK", motionAuto: "AUTO", motionRemoveConfirm: "Remove %s?",
     backupTitle: "Complete backup", backupExport: "Save backup", backupImport: "Restore backup", backupHelp: "Save the current music, A–D, sound banks, user samples and settings to this computer.", backupOld: "Complete backups need firmware with archive support.", backupConfirm: "Restore this complete backup? Current music, saved data and samples will be replaced. Keep USB connected.", backupWorking: "Backing up / restoring ", backupDone: "Backup saved", backupRestored: "Complete backup restored",
-    backupConvert: "This backup holds data from firmware before 2.0. It is converted first, then restored:\n{list}", backupObjMusic: "the music", backupObjSlot: "project {n}", backupObjPresets: "user sounds {n}", backupObjFm6: "FM6 bank of 1.0", backupObjPatches: "FM6 patches", backupObjPatterns: "patterns: the old projects' steps", backupRefused: "damaged, so not converted: left out of the restore",
+    backupConvert: "This backup holds data from firmware before 2.0. It is converted first, then restored:\n{list}", backupObjMusic: "the music", backupObjSlot: "project {n}", backupObjPresets: "user sounds {n}", backupObjFm6: "FM6 bank of 1.0", backupObjPatches: "FM6 patches", backupObjPatterns: "patterns: the old projects' steps", backupPatRefused: "patterns {a}-{b}: this editor can't read them (damaged, or from newer firmware): left out of the restore. Reload the editor and try again", backupRefused: "damaged, so not converted: left out of the restore",
     backupFull: "kept as it was (OLD FORMAT on the unit): no pattern was free for its steps. Free some (SAVE > PATTERNS), take a backup and restore that to convert it",
     backupNote: "noted: ",
     deviceDisplay: "Device display",
@@ -5079,12 +5079,15 @@ const backupModule = () => import("./fm1backup.js");
 function convLines(report) {
   const name = (id) => id === 0 ? t("backupObjMusic") : id <= 5 ? t("backupObjSlot").replace("{n}", "ABCD"[id - 2])
     : id <= 7 ? t("backupObjPresets").replace("{n}", id === 6 ? "1-16" : "17-32") : id === 8 ? t("backupObjFm6") : t("backupObjPatches");
-  const lines = [], pats = report.filter((x) => x.id >= 16 && x.id < 32 && x.what !== "kept").length;
+  const lines = [], pats = report.filter((x) => x.id >= 16 && x.id < 32 && x.what !== "kept" && !x.what.startsWith("refused")).length;
   for (const x of report)
     if ((x.what !== "kept" || x.note) && x.id !== 1 && (x.id < 16 || x.id > 31))
       lines.push(`${name(x.id)}: ${x.what.startsWith("refused") ? t("backupRefused") : x.what.startsWith("kept as")
         ? t("backupFull") : x.what === "kept" ? x.was : `${x.was} -> ${x.now}`}${x.note ? `\n  ${t("backupNote")}${x.note}` : ""}`);
   if (pats) lines.push(t("backupObjPatterns"));
+  for (const x of report)                          /* (a pattern chunk the converter can't read: left out, not emptied) */
+    if (x.id >= 16 && x.id < 32 && x.what.startsWith("refused"))
+      lines.push(t("backupPatRefused").replace("{a}", (x.id - 16) * 4 + 1).replace("{b}", (x.id - 16) * 4 + 4));
   return lines.join("\n");
 }
 const backupProgress = (done, total) => sayK("backupWorking", `${Math.round(done / Math.max(1, total) * 100)}%`);
