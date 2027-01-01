@@ -204,7 +204,15 @@ int main(void)
     project_save(0);
     bad += check("a project save after LIST reused the staging RAM: GET of the runtime is stale (5)",
                  get(0, 0, 64) == 5u);
-    bad += check("a new LIST makes it readable again", list(0, &len, &crc) == 0 && get(0, 0, 64) == 0);
+#if FELUCCA_LEGACY
+    bad += check("the converter's separate settings copy remains readable", get(1, 0, 64) == 0u);
+#else
+    bad += check("the settings staged beside SKF4 are stale too", get(1, 0, 64) == 5u);
+#endif
+    proj_wire_gen = ed_bk_gen + 256u;
+    bad += check("256 reuses cannot revive a stale snapshot", get(0, 0, 64) == 5u);
+    bad += check("a new LIST makes both readable again", list(0, &len, &crc) == 0 && get(0, 0, 64) == 0 &&
+                 get(1, 0, 64) == 0);
     usb.resets++;
     bad += check("a USB reset after LIST: GET is stale (5)", get(2, 0, 16) == 5u);
 

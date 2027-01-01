@@ -18,11 +18,11 @@ static void pg_hline(int32_t x0, int32_t x1, int32_t y, uint16_t c) { cv_rect(x0
  * bar's beats (TIME longer than a beat: four echoes, over bars) */
 static const uint16_t DLY_6TH[] = {24, 12, 6, 3, 8, 4, 48, 96, 192, 384, 18, 9, 36};   /* N_DTIME in sixths of a 1/16
                                                                                        * ((1.3) the dotted ones too) */
-static void graph_delay(uint16_t c)
+static void graph_delay(const track_t *t, uint16_t c)
 {
     uint32_t tap = DLY_6TH[song.g[G_DTIME] % 13], win = tap * 4u > 96u ? tap * 4u : 96u, unit = win > 96u ? 96u : 24u;
     int32_t lvl = 1000, i, n = (int32_t)(win / unit), w = (int32_t)(tap * 208u / win) - 3;
-    int32_t send = cur_page()->graph == GR_FXDLY ? TSEL->p[P_DLY] : 127;   /* ((2.5) FX > DELAY: the track's echoes */
+    int32_t send = cur_page()->graph == GR_FXDLY ? t->p[P_DLY] : 127;   /* ((2.5) FX > DELAY: the track's echoes */
     char b[8];
     for (i = 0; i < n; i++) {                        /* the beats (bars), every one named up to 8, else every 4th */
         int32_t x = 14 + (int32_t)((uint32_t)i * unit * 208u / win);
@@ -79,13 +79,13 @@ static void graph_delay(uint16_t c)
 
 /* REVERB: the first reflections, then the tail SIZE long, its top dimmed by DAMP; SPRING: its coil over it; (Skiff
  * phase 9) HALL: the tail twice as long */
-static void graph_reverb(uint16_t c)
+static void graph_reverb(const track_t *t, uint16_t c)
 {
     static const uint8_t ER[5] = {84, 60, 72, 46, 52};
     int32_t hall = song.g[G_RTYPE] == 2;
     int32_t i, x, e = 32768, len = (40 + song.g[G_RSIZE] * 144 / 127) * (hall ? 2 : 1), k = 32768 - 98304 / len;
     int32_t dim = 20 + song.g[G_RDAMP] * 60 / 127;   /* % of the tail's height dimmed */
-    int32_t amp = cur_page()->graph == GR_FXREV ? TSEL->p[P_REV] : 127, hmax = 84 * amp / 127;   /* ((2.5) FX >
+    int32_t amp = cur_page()->graph == GR_FXREV ? t->p[P_REV] : 127, hmax = 84 * amp / 127;   /* ((2.5) FX >
                                                       * REVERB: the track's reflections and tail, by its send) */
     if (ux.crypt) {                                  /* (Skiff C4) CRYPT: the reflections ! columns, the tail shade
                                                       * characters # * + : . fading along it, its top blood (DAMP);
@@ -96,54 +96,51 @@ static void graph_reverb(uint16_t c)
             for (r = 0; r < ER[i] * amp / 127 / 9; r++)
                 cr_ch(12 + i * 5, 126 - r * 9, &AF_S, '!', T_TEXT);
         for (x = 44; x <= 222; x += 6) {
-            int32_t h = hmax * e >> 15, n = h / 9, t = (x - 44) * 100 / 184;
+            int32_t h = hmax * e >> 15, n = h / 9, u = (x - 44) * 100 / 184;
             for (r = 0; r < n; r++) {
                 int top = r >= n * (100 - dim) / 100;
-                int32_t si = t * 4 / 100 + top;
-                cr_ch(x, 126 - r * 9, &AF_S, SH[si > 4 ? 4 : si], top ? CR_BLOOD : t < 35 ? T_THEME : CR_EMBER);
+                int32_t si = u * 4 / 100 + top;
+                cr_ch(x, 126 - r * 9, &AF_S, SH[si > 4 ? 4 : si], top ? CR_BLOOD : u < 35 ? T_THEME : CR_EMBER);
             }
             for (r = 0; r < 6; r++)
                 e = e * k >> 15;
         }
-        if (song.g[G_RTYPE] == 1) {
-            for (x = 64; x <= 222; x += 6)
-                cr_ch(x, 17, &AF_S, '~', T_MID);
-            pg_text(12, 17, "SPRING", T_MID);
-        } else
-            pg_text(12, 17, hall ? "HALL" : "ROOM", T_MID);
-        return;
-    }
-    for (i = 0; i < 5; i++) {                        /* ((Skiff phase 9) NEON: lit tubes; QUARK: calorimeter towers) */
-        int32_t er = ER[i] * amp / 127;
-        if (ux.neon)
-            ne_tube(12 + i * 6, 126 - er, 3, er, T_TEXT, T_SURF);
-        else if (ux.quark)
-            qk_tower(12 + i * 6 - 1, 126, 4, 84, er, T_TEXT, 0);
-        else
-            cv_rect(12 + i * 6, 126 - er, 3, er, T_TEXT);
-    }
-    for (x = 44; x <= 228; x++) {
-        int32_t h = hmax * e >> 15, top = h * dim / 100, t = (x - 44) * 100 / 184, y;
-        if (ux.neon) {                               /* ((Skiff phase 9) NEON: the sun's bands under it, DAMP's top violet) */
-            cv_rect(x, 126 - h, 1, top, ux_mix(NE_VIOLET, T_SURF, 45 + t * 30 / 100));
-            ne_band_col(x, 126 - h + top - 3, 126 - 84, 126);
-        } else if (ux.quark) {                       /* ((Skiff phase 9) QUARK: a Monte Carlo fill, DAMP's top sparse) */
-            for (y = 126 - h; y < 126 - h + top; y++)
-                if ((x + y) % 3 == 0 && y % 2 == 0)
-                    cv_rect(x, y, 1, 1, T_DIM);
-            qk_mc(x, 126 - h + top - 2, 126);
-        } else {
-            cv_rect(x, 126 - h, 1, top, ux_mix(c, T_SURF, 55 + t * 30 / 100));
-            cv_rect(x, 126 - h + top, 1, h - top, ux_mix(c, T_SURF, t * 60 / 100));
+    } else {
+        for (i = 0; i < 5; i++) {                    /* ((Skiff phase 9) NEON: lit tubes; QUARK: calorimeter towers) */
+            int32_t er = ER[i] * amp / 127;
+            if (ux.neon)
+                ne_tube(12 + i * 6, 126 - er, 3, er, T_TEXT, T_SURF);
+            else if (ux.quark)
+                qk_tower(12 + i * 6 - 1, 126, 4, 84, er, T_TEXT, 0);
+            else
+                cv_rect(12 + i * 6, 126 - er, 3, er, T_TEXT);
         }
-        e = e * k >> 15;
+        for (x = 44; x <= 228; x++) {
+            int32_t h = hmax * e >> 15, top = h * dim / 100, u = (x - 44) * 100 / 184, y;
+            if (ux.neon) {                           /* ((Skiff phase 9) NEON: the sun's bands under it, DAMP's top violet) */
+                cv_rect(x, 126 - h, 1, top, ux_mix(NE_VIOLET, T_SURF, 45 + u * 30 / 100));
+                ne_band_col(x, 126 - h + top - 3, 126 - 84, 126);
+            } else if (ux.quark) {                   /* ((Skiff phase 9) QUARK: a Monte Carlo fill, DAMP's top sparse) */
+                for (y = 126 - h; y < 126 - h + top; y++)
+                    if ((x + y) % 3 == 0 && y % 2 == 0)
+                        cv_pset(x, y, T_DIM);
+                qk_mc(x, 126 - h + top - 2, 126);
+            } else {
+                cv_rect(x, 126 - h, 1, top, ux_mix(c, T_SURF, 55 + u * 30 / 100));
+                cv_rect(x, 126 - h + top, 1, h - top, ux_mix(c, T_SURF, u * 60 / 100));
+            }
+            e = e * k >> 15;
+        }
     }
     if (song.g[G_RTYPE] == 1) {
-        pg_text(12, 17, "SPRING", T_MID);
-        for (x = 64; x <= 228; x++)
-            cv_pset(x, 13 + sine_i((uint32_t)(x - 64) * 0x0D000000u) * 3 / 32768, T_MID);
-    } else
-        pg_text(12, 17, hall ? "HALL" : "ROOM", T_MID);
+        if (ux.crypt)
+            for (x = 64; x <= 222; x += 6)
+                cr_ch(x, 17, &AF_S, '~', T_MID);
+        else
+            for (x = 64; x <= 228; x++)
+                cv_pset(x, 13 + sine_i((uint32_t)(x - 64) * 0x0D000000u) * 3 / 32768, T_MID);
+    }
+    pg_text(12, 17, song.g[G_RTYPE] == 1 ? "SPRING" : hall ? "HALL" : "ROOM", T_MID);
 }
 
 /* (Skiff phase 9) FLANGER's and PHASER's response at x of 0 .. 216 (low .. high), Q15 (32768: as the dry; up to
@@ -169,10 +166,11 @@ static int32_t pg_cho_resp(uint32_t mode, int32_t x)
 /* CHORUS: the dry sound and its copy, its pitch drifting (fx.c: one modulated delay): RATE how fast, DEPTH how far;
  * (Skiff phase 9) FEEDBACK: a fainter second pass; FLANGER, PHASER: their response across the spectrum, drawn as ANALOG's
  * FLT draws its curve in each theme */
-static void graph_chorus(uint16_t c)
+static void graph_chorus(const track_t *t, uint16_t c)
 {
     int32_t x, py = 74, a = song.g[G_CDEPTH] * 44 / 127, fb = song.g[G_CFDBK], b = a * fb / 127, ey;
     uint32_t inc = (0xFFFFFFFFu / 216u) * (uint32_t)(1 + song.g[G_CRATE] * 5 / 127), mode = (uint32_t)song.g[G_CMODE];
+    (void)t;
     if (mode == 1u || mode == 2u) {
         if (ux.crypt) {                              /* (CRYPT: ASCII art over its shade, 37 columns of 9 lines, a skull on
                                                       * its highest peak) */
@@ -187,9 +185,10 @@ static void graph_chorus(uint16_t c)
             cr_art(12, 34, 6, 10, L, 37, T_THEME);
             cr_skull(12 + pk * 6 - 4, 34 + L[pk] * 10 - 12, CR_FLAME, T_SURF, 0);
         } else {
+            uint16_t fill = ux.neon || ux.quark ? 0 : ux_mix(c, T_SURF, 75);
             for (x = 0; x <= 216; x++) {             /* (under it: NEON the sun's bands, QUARK a Monte Carlo fill) */
                 int32_t y = 124 - pg_cho_resp(mode, x) * 40 / 32768;
-                pg_under(12 + x, y, 44, 124, ux_mix(c, T_SURF, 75));
+                pg_under(12 + x, y, 44, 124, fill);
                 if (x)
                     cv_line_t(12 + x - 1, py, 12 + x, y, c, 3);
                 py = y;
@@ -216,13 +215,14 @@ static void graph_chorus(uint16_t c)
     }
     if (fb) {                                        /* ((Skiff phase 9) FEEDBACK: the copy's copy, fainter, behind: NEON a
                                                       * ghost, QUARK dotted) */
+        uint16_t fbc = ux.neon ? ux_mix(c, T_SURF, 55) : T_MID;
         for (x = 0, py = 74; x <= 216; x += 2) {
             int32_t y = 74 + sine_i((uint32_t)x * inc - 0x30000000u) * b / 32768;
             if (ux.quark) {
                 if (x % 6 == 0)
-                    cv_rect(12 + x, y, 1, 1, T_MID);
+                    cv_pset(12 + x, y, T_MID);
             } else if (x) {
-                cv_line_t(12 + x - 2, py, 12 + x, y, ux.neon ? ux_mix(c, T_SURF, 55) : T_MID, 1);
+                cv_line_t(12 + x - 2, py, 12 + x, y, fbc, 1);
             }
             py = y;
         }
@@ -283,7 +283,7 @@ typedef struct { uint32_t type; int32_t d, a, b, c, mix; } pg_curve_t;
 static void pg_curve_graph(int32_t (*at)(const pg_curve_t *, int32_t), const pg_curve_t *k, const int32_t *w, uint16_t c)
 {
     int32_t i, py = 0, pk = 0;
-    int16_t ys[117];
+    int16_t *ys = graph_buf.curve;
     for (i = 0; i <= 116; i++) {                     /* (the curve; its highest point, the first) */
         ys[i] = (int16_t)(66 - at(k, (i - 58) * 32768 / 58) * 58 / 32768);
         if (ys[i] < ys[pk])
@@ -309,9 +309,10 @@ static void pg_curve_graph(int32_t (*at)(const pg_curve_t *, int32_t), const pg_
                 cr_dither(140 + i * 4, 56 + W[i] * 8 + 2, 4, (8 - W[i]) * 8 - 2, CR_BLOOD);
         cr_art(140, 56, 4, 8, W, 22, T_THEME);
     } else {
+        uint16_t fill = ux.neon || ux.quark ? 0 : ux_mix(c, T_SURF, 75);
         for (i = 0; i <= 116; i++) {                 /* (under the curve, as ANALOG's FLT: NEON the sun's bands, QUARK a
                                                       * Monte Carlo fill) */
-            pg_under(12 + i, ys[i], 8, 124, ux_mix(c, T_SURF, 75));
+            pg_under(12 + i, ys[i], 8, 124, fill);
         }
         pg_hline(12, 128, 66, T_LINE);
         cv_rect(70, 8, 1, 117, T_LINE);
@@ -351,7 +352,7 @@ static void graph_drive(const track_t *t, uint16_t c)
     cv_text(140, 26 - AF_M.asc, &AF_M, N_DTYPE[type], d ? c : T_DIM);
     if (type == DT_CRUSH && d) {                     /* (the bits left of 16, each sample held) */
         fmt_int(b, 16 - d / 11);
-        str_cpy(b + str_len(b), " BITS, HOLD ", 13);
+        str_cat(b, " BITS, HOLD ", sizeof b);
         fmt_int(b + str_len(b), 1 << (d >> 5));
         pg_text(140, 42, b, T_MID);
     }
@@ -368,11 +369,11 @@ static void val_unit(char *b, const param_desc_t *d, int32_t v)
     const char *u;
     param_format(d, v, b, &u);
     if (u && *u) {
-        str_cpy(b + str_len(b), " ", 2);
-        str_cpy(b + str_len(b), u, 5);
+        str_cat(b, " ", 16);
+        str_cat(b, u, 16);
     }
 }
-static void graph_ins_filter(const track_t *t, uint16_t c);   /* (2.5) FILTR's (by ANALOG's FLT, below) */
+static __attribute__((noinline)) void graph_ins_filter(const track_t *t, uint16_t c);   /* (2.5) FILTR's (by ANALOG's FLT, below) */
 /* (2.5) INSERT's MIX on the PRESETS card, top right (as DELAY's MODE): "86 %", its knob where MIX is */
 static void pr_mix_card(const track_t *t, uint16_t c)
 {
@@ -428,10 +429,12 @@ static void graph_insert(const track_t *t, uint16_t c)
 
 /* GLOBAL: a bar's 16 steps (a beat's tallest), the off steps late by SWING+ (seq: core.h swing_step_len) over a mark
  * where they would be straight, the beats numbered; the long and short steps' share */
-static void graph_global(uint16_t c)
+static void graph_global(const track_t *t, uint16_t c)
 {
     int32_t i, sw = song.g[G_SWING], push = sw * 13 / 250;
+    uint16_t dim = ux.crypt || ux.quark || ux.neon ? 0 : ux_mix(c, T_SURF, 35);
     char b[16];
+    (void)t;
     for (i = 0; i < 16; i++) {
         int32_t x = 14 + i * 13, h = i % 4 == 0 ? 74 : i % 2 == 0 ? 52 : 40;
         if (ux.crypt) {                              /* (Skiff C4) CRYPT: # columns, ^ where an off step would be */
@@ -453,16 +456,16 @@ static void graph_global(uint16_t c)
         else if (ux.neon)                            /* ((Skiff N4) NEON: VU columns, the downbeats white) */
             ne_vu(x, 120, 7, 76, h, i % 4 == 0 ? T_TEXT : 0, T_SURF, 0);
         else
-        cv_rect(x, 120 - h, 7, h, i % 4 == 0 ? T_TEXT : i % 2 == 0 ? c : ux_mix(c, T_SURF, 35));
+            cv_rect(x, 120 - h, 7, h, i % 4 == 0 ? T_TEXT : i % 2 == 0 ? c : dim);
     }
     for (i = 0; i < 4; i++) {
         b[0] = (char)('1' + i);
         b[1] = 0;
         cv_text(14 + i * 52, 36 - AF_M.asc, &AF_M, b, T_MID);
     }
-    str_cpy(b, "SWING ", 8);
-    fmt_int(b + str_len(b), 50 + sw * 50 / 250);
-    str_cpy(b + str_len(b), ":", 2);
+    str_cpy(b, "SWING ", sizeof b);
+    fmt_int(b + 6, 50 + sw * 50 / 250);
+    str_cat(b, ":", sizeof b);
     fmt_int(b + str_len(b), 50 - sw * 50 / 250);
     pg_text_r(228, 16, b, T_MID);
 }
@@ -474,7 +477,6 @@ static void graph_voice(const track_t *t, uint16_t c)
                                        "LEG: ONE VOICE, NO NEW ATTACK", "UNI: 8 VOICES, ONE NOTE"};   /* ((2.5) of 16) */
     int32_t g = t->p[P_GLIDE], w = g ? 6 + g * 90 / 127 : 0;
     char b[16];
-    const char *unit;
     pg_text(12, 16, SAYS[t->p[P_VOICE] & 3], T_MID);
     if (ux.crypt) {                                  /* (Skiff C4) CRYPT: the two notes and the glide as ASCII art, the
                                                       * glide's time a sword as long as it */
@@ -488,20 +490,16 @@ static void graph_voice(const track_t *t, uint16_t c)
         if (w)
             cr_sword(91, 112, w + 10, 1000, T_THEME, CR_GOLD, T_MID, T_LINE);
     } else {
-    cv_rect(12, 92, 88, 11, T_MID);
-    cv_line_t(100, 97, 100 + w, 39, c, 4);
-    cv_rect(100 + w, 34, 128 - w, 11, c);
+        cv_rect(12, 92, 88, 11, T_MID);
+        cv_line_t(100, 97, 100 + w, 39, c, 4);
+        cv_rect(100 + w, 34, 128 - w, 11, c);
     }
     if (w && !ux.crypt) {
         cv_rect(100, 116, 1, 9, T_DIM);
         cv_rect(100 + w, 116, 1, 9, T_DIM);
         pg_hline(100, 100 + w, 120, T_DIM);
     }
-    param_format(&TP[P_GLIDE], g, b, &unit);
-    if (unit && *unit) {
-        str_cpy(b + str_len(b), " ", 2);
-        str_cpy(b + str_len(b), unit, 6);
-    }
+    val_unit(b, &TP[P_GLIDE], g);
     cv_text_in(100 + w / 2 - 40, 135 - AF_S.asc, 80, &AF_S, g ? b : "NO GLIDE", T_MID, T_SURF);
 }
 
@@ -511,6 +509,7 @@ static void graph_voice2(const track_t *t, uint16_t c)
 {
     uint32_t mode = trk_vmode(t), uni = mode == V_UNISON, np = uni ? uni_nvoice(t) : trk_nvoice(t), i;
     uint32_t rot = mode == V_POLY && !t->p[P_ALLOC] && !t->p[P_GLIDE], row = np > 8u ? 8u : np;   /* ((2.5) 16: two rows */
+    uint32_t next_v = rot ? t->rr % np : 99u;
     int32_t sp = 216 / (int32_t)row, w = sp - 6, h = np > 8u ? 26 : 28;                           /* of 8) */
     char b[24];
     for (i = 0; i < np; i++) {
@@ -518,7 +517,7 @@ static void graph_voice2(const track_t *t, uint16_t c)
         fmt_int(b, (int32_t)i + 1);
         if (ux.crypt) {                              /* (Skiff C4) CRYPT: the voices skulls, those sounding lit, the next
                                                       * one gold in a double frame */
-            int nx = rot && i == t->rr % np;
+            int nx = i == next_v;
             cr_spritez(x + (w - 18) / 2, y + 5, SPR_SKULL, on ? T_THEME : nx ? CR_GOLD : T_DIM, T_SURF, 2);
             if (nx)
                 cr_frame2(x - 2, y - 1, w + 4, h + 2, CR_GOLD);
@@ -526,27 +525,32 @@ static void graph_voice2(const track_t *t, uint16_t c)
         }
         cv_rect(x, y, w, h, on ? c : T_RAISE);
         cv_text_in(x, y + CAP_IN(M, h), w, &AF_M, b, on ? T_INK : T_MID, on ? c : T_RAISE);
-        if (rot && i == t->rr % np) {
+        if (i == next_v) {
             cv_frame(x - 2, y - 2, w + 4, h + 4, T_TEXT);
             cv_frame(x - 1, y - 1, w + 2, h + 2, T_TEXT);
         }
     }
     if (rot) {
         str_cpy(b, "NEXT NOTE: VOICE ", 20);
-        fmt_int(b + 17, (int32_t)(t->rr % np) + 1);
+        fmt_int(b + 17, (int32_t)next_v + 1);
     } else
         str_cpy(b, mode != V_POLY ? "ALLOC: ONLY IN POLY" : "NEXT NOTE: THE NEAREST", 24);
     pg_text(12, 16, b, T_MID);
     for (i = 0; i < (uni ? np : 1u); i++) {
-        int32_t k = 2 * (int32_t)i - (int32_t)(uni ? np - 1u : 0u);
+        int32_t k = 2 * (int32_t)i - (int32_t)(uni ? np - 1u : 0u), yy;
+        uint16_t dc;
         if (uni && np > 1u && np < UNI_NV)
             k = k * (UNI_NV - 1) / (int32_t)(np - 1u);
+        yy = 95 + k * t->p[P_DETUNE] * 40 / 889;
         if (ux.crypt) {                              /* (Skiff C4) CRYPT: a row of dashes each, - - - */
             int32_t x;
+            dc = !uni ? T_DIM : k >= -1 && k <= 1 ? T_THEME : CR_EMBER;
             for (x = 76; x <= 224; x += 6)
-                cv_rect(x, 95 + k * t->p[P_DETUNE] * 40 / 889, 4, 2, !uni ? T_DIM : k >= -1 && k <= 1 ? T_THEME : CR_EMBER);
-        } else
-        cv_rect(76, 95 + k * t->p[P_DETUNE] * 40 / 889, 152, 2, !uni ? T_DIM : k == 0 || k == 1 || k == -1 ? c : T_MID);
+                cv_rect(x, yy, 4, 2, dc);
+        } else {
+            dc = !uni ? T_DIM : k >= -1 && k <= 1 ? c : T_MID;
+            cv_rect(76, yy, 152, 2, dc);
+        }
     }
     pg_text(12, 100, uni ? "DETUNE" : "UNI ONLY", T_DIM);   /* ((1.3) DETUNE's: SPREAD is the stereo one) */
 }
@@ -600,12 +604,12 @@ static void graph_osc(const track_t *t, uint16_t c)
         uint32_t h = (i + 1u) * 2654435761u;
         cv_rect(12 + (int32_t)(h % 216u), 24 + (int32_t)((h >> 16) % 96u), 2, 2, T_MID);
     }
-    str_cpy(b, ENG_ANALOG.edit[0].names[w], 8);
+    str_cpy(b, ENG_ANALOG.edit[0].names[w], sizeof b);
     if (mix > 0 && det > 0) {
         param_format(&ENG_ANALOG.edit[1], det, v, &unit);
-        str_cpy(b + str_len(b), ", A SECOND ONE ", 16);
-        str_cpy(b + str_len(b), v, 8);
-        str_cpy(b + str_len(b), " CT UP", 7);
+        str_cat(b, ", A SECOND ONE ", sizeof b);
+        str_cat(b, v, sizeof b);
+        str_cat(b, " CT UP", sizeof b);
     }
     pg_text(12, 16, b, T_MID);
 }
@@ -639,10 +643,10 @@ static int32_t flt_level(int32_t d, int32_t res, int32_t shape)
 /* flt_level's curve across the panel (cut, res, shape: 0..127) in each theme's look (ANALOG's FLT, (2.5) FILTR): CRYPT
  * ASCII art (8 lines of 13 px) over its shade, a skull on its peak, a dagger at the cutoff; else the line over its fill
  * (NEON the sun's bands, QUARK a Monte Carlo fill) and the cutoff's line. *pkx, *pky: its peak (the first highest) */
-static void flt_curve(int32_t cut, int32_t res, int32_t shape, uint16_t c, int32_t *pkx, int32_t *pky)
+static int32_t flt_curve(int32_t cut, int32_t res, int32_t shape, uint16_t c, int32_t *pkx, int32_t *pky)
 {
     int32_t fc = cut * 1000 / 127, x, py = 0, xc = 12 + fc * 216 / 1000;
-    uint16_t fill = ux_mix(c, T_SURF, 75);
+    uint16_t fill = ux.neon || ux.quark || ux.crypt ? 0 : ux_mix(c, T_SURF, 75);
     *pkx = xc;
     *pky = 120;
     if (ux.crypt) {
@@ -657,7 +661,7 @@ static void flt_curve(int32_t cut, int32_t res, int32_t shape, uint16_t c, int32
         cr_art(12, 16, 6, 13, L, 37, T_THEME);
         cr_skull(12 + pk * 6 - 4, 16 + L[pk] * 13 - 12, CR_FLAME, T_SURF, 0);
         cr_dagger(xc - 4, 104, CR_GOLD);
-        return;
+        return xc;
     }
     cv_rect(xc, 8, 1, 114, T_DIM);
     for (x = 0; x <= 216; x++) {
@@ -672,17 +676,25 @@ static void flt_curve(int32_t cut, int32_t res, int32_t shape, uint16_t c, int32
         }
         py = y;
     }
+    return xc;
+}
+static void flt_crypt_label(int32_t xc, const char *b)
+{
+    if (xc < 170)
+        pg_text(xc + 10, 117, b, CR_GOLD);
+    else
+        pg_text_r(xc - 6, 117, b, CR_GOLD);
 }
 
 /* (2.5, the user's 6B) FX > INSERT, FILTR: the filter across the panel as ANALOG's FLT draws it, LP into BP into HP by
  * SHAPE; top left LP BP HP on a line, SHAPE's place a mark; its peak NEON a spark, QUARK a nucleus; the cutoff's value
  * by its line (CRYPT by the dagger; low, where the top's taken by the shape's line or MIX's card); MIX's card top right */
-static void graph_ins_filter(const track_t *t, uint16_t c)
+static __attribute__((noinline)) void graph_ins_filter(const track_t *t, uint16_t c)
 {
-    int32_t cut = clamp(t->p[P_IA], 0, 127), sh = clamp(t->p[P_IC], 0, 127), xc = 12 + cut * 1000 / 127 * 216 / 1000;
+    int32_t cut = clamp(t->p[P_IA], 0, 127), sh = clamp(t->p[P_IC], 0, 127);
     int32_t px, py, m = 12 + sh * 80 / 127, w;
+    int32_t xc = flt_curve(cut, clamp(t->p[P_IB], 0, 127), sh, c, &px, &py);
     char b[16];
-    flt_curve(cut, clamp(t->p[P_IB], 0, 127), sh, c, &px, &py);
     if (ux.quark)
         qk_nucleus(px, py, T_THEME, 7);
     else if (ux.neon)
@@ -701,10 +713,8 @@ static void graph_ins_filter(const track_t *t, uint16_t c)
         cv_rrect(m, 22, 5, 5, 2, T_ACCENT, T_SURF);
     val_unit(b, track_desc(t, P_IA), cut);
     w = text_w(&AF_S, b);
-    if (ux.crypt && xc < 170)
-        pg_text(xc + 10, 117, b, CR_GOLD);
-    else if (ux.crypt)
-        pg_text_r(xc - 6, 117, b, CR_GOLD);
+    if (ux.crypt)
+        flt_crypt_label(xc, b);
     else if (xc + 5 > 96 && xc + 5 + w < 142)        /* (top, by the line: clear of the shape's line and MIX's card) */
         pg_text(xc + 5, 20, b, T_TEXT);
     else if (xc - 4 - w > 96 && xc - 4 < 142)
@@ -719,14 +729,11 @@ static void graph_ins_filter(const track_t *t, uint16_t c)
 /* ANALOG's FLT: the low pass's curve on a pitch axis (flt_curve): flat, a peak at CUTOFF as high as RES, falling after */
 static void graph_flt(const track_t *t, uint16_t c)
 {
-    int32_t fc = t->p[P_E4] * 1000 / 127, xc = 12 + fc * 216 / 1000, px, py;
+    int32_t px, py, xc = flt_curve(t->p[P_E4], t->p[P_E5], 0, c, &px, &py);
     char b[16];
-    flt_curve(t->p[P_E4], t->p[P_E5], 0, c, &px, &py);
     val_unit(b, &ENG_ANALOG.edit[4], t->p[P_E4]);
-    if (ux.crypt && xc < 170)                        /* (Skiff C4) CRYPT: beside the dagger */
-        pg_text(xc + 10, 117, b, CR_GOLD);
-    else if (ux.crypt)
-        pg_text_r(xc - 6, 117, b, CR_GOLD);
+    if (ux.crypt)                                    /* (Skiff C4) CRYPT: beside the dagger */
+        flt_crypt_label(xc, b);
     else if (xc < 170)
         pg_text(xc + 5, 20, b, T_TEXT);
     else
@@ -744,7 +751,6 @@ static void graph_arp(const track_t *t, uint16_t c)
     uint32_t list[65], cnt = t->nheld ? t->nheld : 3u, len = 0, i, j, o, m = (uint32_t)t->p[P_AMODE];
     uint32_t oct = t->p[P_AOCT] > 0 ? (uint32_t)t->p[P_AOCT] : 1u;
     int32_t pitch, th, base, gw = 2 + t->p[P_AGATE] * 10 / 127, sw = t->p[P_ASWING] * 12 / 250;
-    char nb[6];
     if (t->nheld && (len = arp_list(t, list, &cnt)) == 0u) {   /* (the notes as they play now: TRN, SCALE since) */
         list[0] = 60;                               /* (every key silent now: one row, no tiles' notes matter) */
         len = cnt = 1;
@@ -769,10 +775,8 @@ static void graph_arp(const track_t *t, uint16_t c)
         int32_t y = base - (int32_t)i * pitch, x;
         for (x = 30; x <= 228; x += 3)
             cv_pset(x, y, T_LINE);
-        if (pitch >= 12) {
-            str_cpy(nb, N_NOTE[list[i] % 12u], 4);
-            pg_text(12, y + 4, nb, T_DIM);
-        }
+        if (pitch >= 12)
+            pg_text(12, y + 4, N_NOTE[list[i] % 12u], T_DIM);
     }
     if (!t->nheld)
         pg_text_r(228, 13, "EXAMPLE: C E G", T_DIM);
@@ -801,22 +805,22 @@ static void graph_arp(const track_t *t, uint16_t c)
             for (n = 0; n < (cnt < 4u ? cnt : 4u); n++)
                 rows[n] = (i % oct) * cnt + n;
         skip = ((i * 2654435761u >> 25) & 127u) > (uint32_t)t->p[P_APROB];
-        for (j = 0; j < n; j++) {
-            int32_t y = base - (int32_t)rows[j] * pitch - th / 2;
-            uint16_t col = !m ? T_DIM : i % 4u == 0u ? T_TEXT : c;
-            if (ux.crypt) {                          /* (Skiff C4) CRYPT: a note a # (2x where there is room), a skipped one
+        {
+            uint16_t col = !m ? T_DIM : i % 4u == 0u ? T_TEXT : ux.crypt ? T_THEME : c;
+            for (j = 0; j < n; j++) {
+                int32_t y = base - (int32_t)rows[j] * pitch - th / 2;
+                if (ux.crypt) {                      /* (Skiff C4) CRYPT: a note a # (2x where there is room), a skipped one
                                                       * a crossed skull */
-                if (skip)
-                    cr_skull(x - 1, y + th / 2 - 4, T_MID, T_SURF, 1);
+                    if (skip)
+                        cr_skull(x - 1, y + th / 2 - 4, T_MID, T_SURF, 1);
+                    else
+                        cr_ch(x - 1, base - (int32_t)rows[j] * pitch + (pitch >= 16 ? 7 : 4), pitch >= 16 ? &AF_V : &AF_S,
+                              '#', col);
+                } else if (skip)
+                    cv_frame(x, y, gw, th, T_MID);
                 else
-                    cr_ch(x - 1, base - (int32_t)rows[j] * pitch + (pitch >= 16 ? 7 : 4), pitch >= 16 ? &AF_V : &AF_S, '#',
-                          !m ? T_DIM : i % 4u == 0u ? T_TEXT : T_THEME);
-                continue;
+                    cv_rect(x, y, gw, th, col);
             }
-            if (skip)
-                cv_frame(x, y, gw, th, T_MID);
-            else
-                cv_rect(x, y, gw, th, col);
         }
     }
 }

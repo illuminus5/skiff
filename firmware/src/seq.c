@@ -76,8 +76,6 @@ static volatile uint8_t transport_req;   /* 1 start, 2 stop, 3 restart (from the
 static volatile uint8_t panic_req;       /* bit per track: release every sounding note (preset / engine change) */
 static volatile uint8_t midi_hint;       /* MIDI IN played track n - 1, which is not the selected one (the UI says so) */
 
-static uint32_t trk_index(const track_t *t) { return (uint32_t)(t - trk); }
-
 /* (Skiff 1.3, from Felucca 1.5.5's #202) MENU > MIDI > T1..T6 CHANNEL, the unit's: each track's MIDI channel, kept as
  * its distance up from the track's own (ui.c mch_io: settings bytes; 0, every older setting: channel k + 1 for track k,
  * CH1-6 as before). MIDI IN CH1-6 hears them (midi_slot), the keys play out on them; a build without the UI: CH1-6 */
@@ -168,13 +166,19 @@ static int drum_track(const track_t *t) { return drum_engine(eng_idx(t->eng_req)
 
 /* the 27 keys from F: black or white, and the key's place among the keys of its colour (white 0..15, black
  * 0..10). The DRUM grid: white keys are steps, black keys 1..8 lanes, 9 ACC, 10 / 11 the page */
-static int key_black(uint32_t k) { return (int)((0x54Au >> ((k + 5u) % 12u)) & 1u); }
+static int key_black(uint32_t k)
+{
+    uint32_t x = k + 5u;
+    /* kb_pitch accepts both keybeds' offsets (-5..31) on either board. Repeat the pitch
+     * classes across one word and fold the last five positions back one octave. */
+    if (x >= 32u)
+        x -= 12u;
+    return (int)((0x4A54A54Au >> (x & 31u)) & 1u);
+}
 static uint32_t key_place(uint32_t k)
 {
-    uint32_t i, n = 0;
-    for (i = 0; i < k; i++)
-        n += (uint32_t)(key_black(i) == key_black(k));
-    return n;
+    static const uint8_t P[27] = {0, 0, 1, 1, 2, 2, 3, 4, 3, 5, 4, 6, 7, 5, 8, 6, 9, 7, 10, 11, 8, 12, 9, 13, 14, 10, 15};
+    return k < 27u ? P[k] : 0u;
 }
 enum { GK_ACC = NLANE, GK_PGDN, GK_PGUP };       /* black keys 9..11 on the grid */
 
@@ -681,7 +685,7 @@ static void arp_step(track_t *t, uint32_t n, uint32_t gate_n)
         return;
     }
     period = div_samples((uint32_t)t->p[P_ARATE]);
-    sw = t->p[P_ASWING] * (int32_t)period / 250;
+    sw = t->p[P_ASWING] > 0 ? (int32_t)div250u((uint32_t)t->p[P_ASWING] * period) : 0;
     if (t->arp_pos == ARP_START)
         arp_onto_grid(t, period, sw);
     t->arp_pos += n;
@@ -1022,7 +1026,7 @@ static __attribute__((noinline)) uint32_t kb_chord_of(uint32_t k, track_t *t)
 /* key k plays kb_note[k] on track t: its chord (chord.c; the note alone with CHRD OFF, (2.1, #74) a SOLO black key). A
  * note another key holds already sounds: it is not started again (nor sent to MIDI OUT); the key keeps its notes.
  * ((2.2) NOTES OUT KEYS: the keys' notes out as pressed; ALL: what the track plays goes out instead, voice.c) */
-static void key_on(uint32_t k, track_t *t)
+static __attribute__((noinline)) void key_on(uint32_t k, track_t *t)
 {
     uint32_t n = kb_chord_of(k, t), i;
     kb_chn[k] = 0;
@@ -1095,7 +1099,7 @@ static int kb_hold_on(const track_t *t) { return kb_pedal() || (t->p[P_AHOLD] &&
 static uint8_t kb_ped_sol;                          /* (2.1, #74) a SOLO black key among the keys held (kb_sol_up) */
 static void kb_up(uint32_t k)                       /* key k let go */
 {
-    track_t *t = &trk[kb_trk[k] % NTRK];
+    track_t *t = &trk[kb_trk[k]];
     if (kb_trk[k] == song.sel && !drum_track(t) && kb_hold_on(t)) {
         kb_ped[k] = 1;
         kb_ped_trk = (uint8_t)(song.sel + 1u);
@@ -1107,7 +1111,7 @@ static __attribute__((noinline)) void kb_again(uint32_t k)   /* key k pressed: w
 {
     if (kb_ped[k]) {
         kb_ped[k] = 0;
-        key_off(k, &trk[kb_trk[k] % NTRK]);
+        key_off(k, &trk[kb_trk[k]]);
     }
 }
 /* the keys held end; a MONO track's sounding note last (else it would fall back to another one let go with it). Not
@@ -1118,7 +1122,7 @@ static __attribute__((noinline)) void kb_ped_end(void)
     kb_ped_trk = 0;
     for (last = 0; last < 2u; last++)
         for (k = 0; k < KB_N; k++) {
-            track_t *t = &trk[kb_trk[k] % NTRK];
+            track_t *t = &trk[kb_trk[k]];
             if (kb_ped[k] && (last || kb_chord[k][0] != t->mono_note)) {
                 kb_ped[k] = 0;
                 key_off(k, t);
@@ -1134,7 +1138,7 @@ static __attribute__((noinline)) void kb_sol_up(void)
     for (k = 0; k < KB_N; k++)
         if (kb_ped[k] && kb_sol[k]) {
             kb_ped[k] = 0;
-            key_off(k, &trk[kb_trk[k] % NTRK]);
+            key_off(k, &trk[kb_trk[k]]);
         }
 }
 /* events_block, before the keys: the hold ended, another track selected or pr (panic_req's bits) for its track */
@@ -1286,7 +1290,7 @@ static void seq_start(void)
     take_clear();                                  /* (Skiff) TAKES: a new log from PLAY */
     for (i = 0; i < NTRK; i++) {                   /* every track from its step 0, together */
         track_t *t = &trk[i];
-        t->seq_idx = (uint16_t)(t->p[P_SLEN] - 1);
+        t->seq_idx = (uint8_t)(t->p[P_SLEN] - 1);
         t->seq_pos = 0x7FFFFFFF;                   /* step 0 fires on the first block */
         t->seq_cnt = 0;                            /* (Skiff) a run starts: its direction's first step */
         t->nud = 0;                                /* (Skiff) no NUDGE pending */
@@ -1428,7 +1432,7 @@ static __attribute__((noinline)) void seq_locate_at(const uint32_t *at, uint32_t
         per = t->p[P_DIR] == DIR_PING && len > 1u ? (2u * len - 2u) * len : len;   /* (the state's cycle, its passes) */
         take_pass[i] = (uint16_t)(adv / per * (per / len));
         for (adv %= per; adv; adv--) {              /* (seq_tick's bookkeeping, nothing played) */
-            t->seq_idx = (uint16_t)seq_next(t, len);
+            t->seq_idx = (uint8_t)seq_next(t, len);
             if (t->p[P_DIR] == DIR_FWD ? !t->seq_idx : !t->seq_cnt || t->seq_cnt >= len) {
                 t->seq_cnt = 0;
                 take_pass[i]++;
@@ -1493,7 +1497,7 @@ static __attribute__((noinline)) void seq_step(track_t *t, const step_t *s, uint
     uint32_t slide_in = t->seq_hold == 1u && t->seq_n && !(skip & SEQ_REP);   /* ((2.0) 2: held for ties, no slide) */
     uint32_t len = t->p[P_SLEN] ? (uint32_t)t->p[P_SLEN] : 1u, f = t->fire_idx, k = trk_index(t);
     /* (Skiff) the step after it in its direction (played early by its NUDGE, it is the one after the playing one) */
-    uint32_t nx = f == t->seq_idx ? seq_peek(t, len) : seq_after((uint32_t)t->p[P_DIR], f % len, f < t->seq_idx, len);
+    uint32_t nx = f == t->seq_idx ? seq_peek(t, len) : seq_after((uint32_t)t->p[P_DIR], f < len ? f : f % len, f < t->seq_idx, len);
     /* ((2.0, #44) a LOOP switch at its end, a chain's next part: that pattern's first, so a note goes on across it) */
     const step_t *ns = f == t->seq_idx ? launch_next(t, len, &t->step[nx]) : &t->step[nx];
     uint32_t next_tie = ns->time == ST_TIE;
@@ -1642,14 +1646,14 @@ static __attribute__((noinline)) void seq_audition(void)
 {
     uint32_t r = aud_req, i = (r & 0xFFu) - 1u, idx = r >> 8;
     track_t *t;
-    uint16_t at, fi;
+    uint8_t at, fi;
     aud_req = 0;
     if (song.playing || cin_left || i >= NTRK || idx >= NSTEP)
         return;
     t = &trk[i];
     at = t->seq_idx;
     fi = t->fire_idx;
-    t->seq_idx = t->fire_idx = (uint16_t)idx;
+    t->seq_idx = t->fire_idx = (uint8_t)idx;
     seq_step(t, &t->step[idx], div_samples(2), SEQ_ROLLED);
     t->seq_idx = at;
     t->fire_idx = fi;
@@ -1807,7 +1811,7 @@ static void seq_tick(track_t *t, uint32_t n)
             len = (uint32_t)t->p[P_SLEN];
             ln = len ? len : 1u;
         }
-        t->seq_idx = (uint16_t)seq_next(t, ln);    /* (Skiff) the next step in its direction (seq_next) */
+        t->seq_idx = (uint8_t)seq_next(t, ln);     /* (Skiff) the next step in its direction (seq_next) */
         if (t->p[P_DIR] == DIR_FWD ? !t->seq_idx : !t->seq_cnt || t->seq_cnt >= ln) {
             t->seq_cnt = 0;
             take_pass[trk_index(t)]++;              /* a new pass of its loop: TAKES (take.c), the conditions */
@@ -2052,6 +2056,25 @@ static __attribute__((noinline)) uint32_t clock_ext_block(void)
     return midi_clock_advance(fm1_ms);
 }
 
+static __attribute__((noinline)) void midi_overflow_recover(void)
+{
+    uint32_t i;
+    CAST(cast_ev('o'));
+    mi_r = mi_w;
+    memset(midi_sel_on, 0, sizeof midi_sel_on);
+    memset(midi_ch, 0, sizeof midi_ch);
+    memset(midi_owners, 0, sizeof midi_owners);
+    memset(mchord, 0, sizeof mchord);
+    midi_hint = 0;
+    for (i = 0; i < NTRK; i++) {
+        trk[i].rh_n = trk[i].rskip_n = 0;
+        trk[i].seq_n = trk[i].seq_hold = trk[i].slide_glide = trk[i].rat_left = 0;
+    }
+    fm1_in.virt = 0;                               /* ((2.2) REMOTE's buttons: a lost release lets them go too) */
+    RING_PUBLISH();
+    midi_in_overflow = 0;
+}
+
 /* everything that happens between two rendered blocks. ((2.2) Not inlined, measured on its own (tests/target_budget.py):
  * inlined into the audio ISR's render loop, a cold stub the compiler parks before that loop's head (an external clock's
  * seq_n = 0, the second core's wait) moved with each small change here, and its backward jump read as a loop around
@@ -2094,21 +2117,8 @@ static __attribute__((noinline)) void events_block(uint32_t n)
     pr = panic_req;
     panic_req = 0;
     if (midi_in_overflow) {                            /* a lost note-off must never leave a held note */
-        CAST(cast_ev('o'));
-        mi_r = mi_w;
-        memset(midi_sel_on, 0, sizeof midi_sel_on);
-        memset(midi_ch, 0, sizeof midi_ch);
-        memset(midi_owners, 0, sizeof midi_owners);
-        memset(mchord, 0, sizeof mchord);
-        midi_hint = 0;
-        for (i = 0; i < NTRK; i++) {
-            trk[i].rh_n = trk[i].rskip_n = 0;
-            trk[i].seq_n = trk[i].seq_hold = trk[i].slide_glide = trk[i].rat_left = 0;
-        }
+        midi_overflow_recover();
         pr |= (1u << NTRK) - 1u;
-        fm1_in.virt = 0;                               /* ((2.2) REMOTE's buttons: a lost release lets them go too) */
-        RING_PUBLISH();
-        midi_in_overflow = 0;
     }
     for (i = 0; i < NTRK; i++) {
         track_t *t = &trk[i];
@@ -2128,8 +2138,8 @@ static __attribute__((noinline)) void events_block(uint32_t n)
             if (t->arp_note)
                 arp_silence(t);
         }
-        t->armp = t->p[P_AMODE];
-        t->aholdp = t->p[P_AHOLD];
+        t->armp = (uint8_t)t->p[P_AMODE];
+        t->aholdp = (uint8_t)t->p[P_AHOLD];
     }
     strum_tick(n);                                    /* ((2.5) a strum's notes whose time came; this block's kept */
     sq_in = 1;                                        /* for strum_flush, at the end (voice.c)) */

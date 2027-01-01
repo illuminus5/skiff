@@ -21,20 +21,15 @@ static void qk_corners(int32_t x, int32_t y, int32_t w, int32_t h, uint16_t c, i
 }
 
 /* a dotted rule across the screen (the header's foot, the footer's top): a dot every 3 px */
-static void qk_rule(int32_t y)
-{
-    int32_t x;
-    for (x = 1; x < 240; x += 3)
-        cv_rect(x, y, 1, 1, T_DIM);
-}
+static void qk_rule(int32_t y) { cr_leader(1, 240, y); }
 
 /* a card's gauge: energy levels, a 2 x 2 dot every 4 px, lit up to the value (the hot card: INK) */
 static void qk_dots(int32_t x, int32_t y, int32_t w, int32_t ratio, int hot)
 {
     int32_t n = (w - 1) / 4, lit = (n * (ratio > 1000 ? 1000 : ratio) + 500) / 1000, k;
+    uint16_t on = hot ? T_INK : T_THEME, off = hot ? ux_mix(T_INK, T_THEME, 60) : ux_mix(T_SURF, T_TEXT, 12);
     for (k = 0; k < n; k++)
-        cv_rect(x + k * 4, y, 2, 2, k < lit ? (hot ? T_INK : T_THEME) : hot ? ux_mix(T_INK, T_THEME, 60) :
-                ux_mix(T_SURF, T_TEXT, 12));
+        cv_rect(x + k * 4, y, 2, 2, k < lit ? on : off);
 }
 
 /* an ellipse rx x ry turned by rot (a turn 2^32) round (cx, cy), n segments */
@@ -81,7 +76,7 @@ static void qk_dotring(int32_t cx, int32_t cy, int32_t r, uint32_t n, uint16_t c
     uint32_t k;
     for (k = 0; k < n; k++) {
         uint32_t ph = k * (0xFFFFFFFFu / n);
-        cv_rect(cx + r * QK_COS(ph) / 32767, cy + r * QK_SIN(ph) / 32767, 1, 1, c);
+        cv_pset(cx + r * QK_COS(ph) / 32767, cy + r * QK_SIN(ph) / 32767, c);
     }
 }
 
@@ -98,7 +93,7 @@ static uint32_t qk_track(int32_t x, int32_t y, uint32_t dir, int32_t r, int32_t 
         dx = ndx;
         fx += dx;
         fy += dy;
-        cv_rect(fx >> 12, fy >> 12, 1, 1, ux_mix(c, under, 65 * k / len));
+        cv_pset(fx >> 12, fy >> 12, ux_mix(c, under, 65 * k / len));
     }
     return (uint32_t)(fx >> 12) << 16 | ((uint32_t)(fy >> 12) & 0xFFFFu);
 }
@@ -132,7 +127,7 @@ static void qk_hazard(int32_t cx, int32_t cy, int32_t r, uint16_t c)
                         on = 1;
                 }
             if (on)
-                cv_rect(cx + x, cy + y, 1, 1, c);
+                cv_pset(cx + x, cy + y, c);
         }
 }
 
@@ -141,12 +136,12 @@ static void qk_dotframe(int32_t x, int32_t y, int32_t w, int32_t h, uint16_t c)
 {
     int32_t i;
     for (i = 0; i < w; i += 3) {
-        cv_rect(x + i, y, 1, 1, c);
-        cv_rect(x + i, y + h - 1, 1, 1, c);
+        cv_pset(x + i, y, c);
+        cv_pset(x + i, y + h - 1, c);
     }
     for (i = 0; i < h; i += 3) {
-        cv_rect(x, y + i, 1, 1, c);
-        cv_rect(x + w - 1, y + i, 1, 1, c);
+        cv_pset(x, y + i, c);
+        cv_pset(x + w - 1, y + i, c);
     }
 }
 
@@ -165,7 +160,7 @@ static void qk_mc(int32_t x, int32_t y, int32_t foot)
     for (y += 2; y < foot; y++) {
         uint32_t h = ((uint32_t)x * 73856093u ^ (uint32_t)y * 19349663u) * 2654435761u;
         if ((h >> 24) < 46u)
-            cv_rect(x, y, 1, 1, ux_mix(T_THEME, T_SURF, 20 + (int32_t)(h >> 8 & 63u) * 45 / 63));
+            cv_pset(x, y, ux_mix(T_THEME, T_SURF, 20 + (int32_t)(h >> 8 & 63u) * 45 / 63));
     }
 }
 
@@ -174,8 +169,9 @@ static void qk_mc(int32_t x, int32_t y, int32_t foot)
 static void qk_tower(int32_t x, int32_t y1, int32_t w, int32_t h, int32_t fh, uint16_t c, uint16_t cap)
 {
     int32_t n = h / 4, lit = (fh * n + h / 2) / h, k;
+    uint16_t off = ux_mix(T_SURF, T_TEXT, 10);
     for (k = 0; k < n; k++)
-        cv_rect(x, y1 - (k + 1) * 4, w, 3, k < lit ? ux_mix(c, T_TEXT, k * 50 / (n > 1 ? n : 1)) : ux_mix(T_SURF, T_TEXT, 10));
+        cv_rect(x, y1 - (k + 1) * 4, w, 3, k < lit ? ux_mix(c, T_TEXT, k * 50 / (n > 1 ? n : 1)) : off);
     if (cap)
         cv_rect(x - 2, y1 - lit * 4 - 2, w + 4, 1, cap);
 }
@@ -190,5 +186,5 @@ static void qk_halflife(char *b, int16_t p)
         fmt_fix(b + 5, (int32_t)ms10, 1);
     else
         fmt_int(b + 5, (int32_t)((ms10 + 5u) / 10u));
-    str_cpy(b + str_len(b), " MS", 4);
+    str_cat(b, " MS", 16);
 }

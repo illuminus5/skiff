@@ -14,6 +14,7 @@
 static struct {
     int32_t off, dec;                                   /* the offset, x THR_ONE; how much of it a block takes (0: still) */
     uint32_t t;                                         /* fm1_ms of its knob's last turn */
+    int16_t *p;                                         /* this block: &trk[i >> 2].p[id] cached for throw_off */
     int16_t keep, put;                                  /* this block: the value before, the one put on */
     uint8_t id;                                         /* the parameter (P_*) */
 } thr[NTRK * 4u];
@@ -21,16 +22,19 @@ static volatile uint32_t thr_out;                       /* bit 4k + c: track k's
 static uint32_t thr_on;                                 /* .. put on this block (throw_off takes these off) */
 static volatile uint8_t thr_beats = 4u;                 /* main: the way back's beats (RETURN: 0 SNAP, 1, 4) */
 _Static_assert(NTRK * 4u <= 32u, "a throw a bit");
+_Static_assert(THR_ONE == 65536, "thr_whole: THR_ONE == 2^16");
+static inline int32_t thr_whole(int32_t o) { return (o + ((o >> 31) & 65535)) >> 16; }
 
 /* the start of a block (mix_block, before the events): each throw on over its parameter, gliding once its knob rests */
 static __attribute__((noinline)) void throw_on(uint32_t n)
 {
     uint32_t i, m = thr_out, on = 0, now = fm1_ms, len = thr_beats * beat_samples();
-    for (i = 0; i < NTRK * 4u; i++) {
-        track_t *t = &trk[i >> 2];
+    for (i = 0; m; i++, m >>= 1) {
+        track_t *t;
         const param_desc_t *d;
-        if (!((m >> i) & 1u))
+        if (!(m & 1u))
             continue;
+        t = &trk[i >> 2];
         if (now - thr[i].t > THROW_REST) {               /* back over RETURN's time, in a line (SNAP, len 0: a step */
             int32_t a = thr[i].off < 0 ? -thr[i].off : thr[i].off;   /* past it, at once) */
             if (!thr[i].dec)
@@ -43,9 +47,10 @@ static __attribute__((noinline)) void throw_on(uint32_t n)
             }
         }
         d = param_desc_of(eng_idx(t->eng_req), thr[i].id);
-        thr[i].keep = t->p[thr[i].id];
-        thr[i].put = (int16_t)clamp(thr[i].keep + thr[i].off / THR_ONE, d->min, d->max);
-        t->p[thr[i].id] = thr[i].put;
+        thr[i].p = &t->p[thr[i].id];
+        thr[i].keep = *thr[i].p;
+        thr[i].put = (int16_t)clamp(thr[i].keep + thr_whole(thr[i].off), d->min, d->max);
+        *thr[i].p = thr[i].put;
         on |= 1u << i;
     }
     thr_on = on;
@@ -55,8 +60,11 @@ static __attribute__((noinline)) void throw_off(void)
 {
     uint32_t i, m = thr_on;
     for (i = 0; m; i++, m >>= 1)
-        if ((m & 1u) && trk[i >> 2].p[thr[i].id] == thr[i].put)
-            trk[i >> 2].p[thr[i].id] = thr[i].keep;
+        if (m & 1u) {
+            int16_t *p = thr[i].p;
+            if (*p == thr[i].put)
+                *p = thr[i].keep;
+        }
     thr_on = 0;
 }
 
@@ -88,7 +96,7 @@ static void throw_turn(uint32_t k, uint32_t c, int32_t s)
         thr[i].off = 0;
         thr[i].id = (uint8_t)id;
     }
-    o = clamp(thr[i].off / THR_ONE + s, d->min - t->p[id], d->max - t->p[id]);
+    o = clamp(thr_whole(thr[i].off) + s, d->min - t->p[id], d->max - t->p[id]);
     thr[i].off = o * THR_ONE;
     thr[i].t = fm1_ms;
     thr[i].dec = 0;
@@ -104,23 +112,23 @@ static void throw_turn(uint32_t k, uint32_t c, int32_t s)
  * MOMENTARY's OCT+: not recorded, no undo); 1: some */
 static int throw_keep(void)
 {
-    uint32_t i, m;
+    uint32_t i, m, any;
 #if defined(FM1_IRQ_TARGET)
     uint32_t f = fm1_icfg();
     fm1_irq_off();
 #endif
-    m = thr_out;
-    for (i = 0; i < NTRK * 4u; i++)
-        if ((m >> i) & 1u) {
+    any = m = thr_out;
+    for (i = 0; m; i++, m >>= 1)
+        if (m & 1u) {
             track_t *t = &trk[i >> 2];
             const param_desc_t *d = param_desc_of(eng_idx(t->eng_req), thr[i].id);
-            t->p[thr[i].id] = (int16_t)clamp(t->p[thr[i].id] + thr[i].off / THR_ONE, d->min, d->max);
+            t->p[thr[i].id] = (int16_t)clamp(t->p[thr[i].id] + thr_whole(thr[i].off), d->min, d->max);
         }
     thr_out = 0;
 #if defined(FM1_IRQ_TARGET)
     fm1_icfg_set(f);
 #endif
-    return m != 0u;
+    return any != 0u;
 }
 /* track k's thrown parameter c as it sounds now (its own value and its throw); *out: thrown */
 static int32_t throw_value(uint32_t k, uint32_t c, int *out)
@@ -130,5 +138,5 @@ static int32_t throw_value(uint32_t k, uint32_t c, int *out)
     const param_desc_t *d = param_desc_of(eng_idx(t->eng_req), id);
     int32_t v = t->p[id];
     *out = ((thr_out >> i) & 1u) && thr[i].id == id;
-    return *out ? clamp(v + thr[i].off / THR_ONE, d->min, d->max) : v;
+    return *out ? clamp(v + thr_whole(thr[i].off), d->min, d->max) : v;
 }

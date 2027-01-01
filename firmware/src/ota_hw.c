@@ -45,14 +45,8 @@ static void ota_show(uint32_t step, int32_t code)
     if (code == 1)
         str_cpy(b, "DRY RUN OK", sizeof b);
     else {
-        uint32_t k = 0, v = (uint32_t)-code;
-        str_cpy(b, "FAILED  -", sizeof b);
-        while (b[k])
-            k++;
-        if (v >= 10u)
-            b[k++] = (char)('0' + v / 10u);
-        b[k++] = (char)('0' + v % 10u);
-        b[k] = 0;
+        str_cpy(b, "FAILED  ", sizeof b);
+        fmt_int(b + 8, code);
     }
     draw_text_box(0, 124, 240, &AF_S, b, T_THEME, 1);
     fm1_delay_ms(1500);

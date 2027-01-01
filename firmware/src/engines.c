@@ -4,7 +4,7 @@
  * the parts' sounds at power-on. */
 /* Skiff: the parts' shared engine memory (eng_mem, after the engines): each engine's per-part state lives in its
  * part's area, never in arrays of its own for all the parts */
-static void *eng_part(const track_t *t);
+static __attribute__((noinline)) void *eng_part(const track_t *t);
 #include "dsp.c"
 #include "eng_analog.c"
 #include "eng_phase.c"
@@ -37,7 +37,7 @@ typedef union {
     gr_part_t grain;
     drum_lane_t drum[DV_NLANE];
     drumx_lane_t drumx[DV_NLANE];
-    fm6_note_t fm6[FM6_POLY];
+    fm6_part_t fm6;
     drw_vc_t wheel[NVOICE];
 #if FELUCCA_SLICE
     int16_t slice[SLC_NV][SLC_RB];   /* SLICE's reverse windows */
@@ -45,27 +45,28 @@ typedef union {
 } eng_mem_t;
 static eng_mem_t eng_mem[NHEAVY] __attribute__((section(".pool")));
 /* (Skiff phase 6) a light track's area (the tracks past NHEAVY): the engines it may play, no PHYS, no GRAIN (their
- * accessors give it none: a heavy engine forced there is silent); DRUM's lanes the biggest, 1.8 KB */
+ * accessors give it none: a heavy engine forced there is silent) */
 typedef union {
     drum_lane_t drum[DV_NLANE];
     drumx_lane_t drumx[DV_NLANE];
-    fm6_note_t fm6[FM6_POLY];
+    fm6_part_t fm6;
     drw_vc_t wheel[NVOICE];
 #if FELUCCA_SLICE
     int16_t slice[SLC_NV][SLC_RB];
 #endif
 } eng_lite_t;
 static eng_lite_t eng_lite[NTRK - NHEAVY] __attribute__((section(".pool")));
-static void *eng_part(const track_t *t)
+static __attribute__((noinline)) void *eng_part(const track_t *t)
 {
-    uint32_t k = (uint32_t)(t - trk) % NPART;
+    uint32_t k = trk_index(t);
     if (k >= NHEAVY)
         return &eng_lite[k - NHEAVY];
     return &eng_mem[k];
 }
 static uint32_t eng_size(const track_t *t)            /* its area's bytes (the engine switch zeroes them) */
 {
-    if ((uint32_t)(t - trk) % NPART >= NHEAVY)
+    uint32_t k = trk_index(t);
+    if (k >= NHEAVY)
         return sizeof(eng_lite_t);
     return sizeof(eng_mem_t);
 }

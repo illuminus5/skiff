@@ -347,10 +347,8 @@ static __attribute__((noinline)) void drum_smp(track_t *t, voice_t *v, int32_t *
         v->s[6] = 1;
         return;
     }
-    if (drv > 0) {                                       /* DRV: the kit's soft clip */
-        g = 4096 + drv * 3 * 4096 / 127;
-        mk = (int32_t)((19661u << 15) / (uint32_t)softclip((19661 * g) >> 12));
-    }
+    if (drv > 0)                                         /* DRV: the kit's soft clip */
+        dv_drive_coef(drv, &g, &mk);
     if (!v->ph[0] && !frac)                              /* (its first sample in) */
         drum_dec(z, v);
     for (i = 0; i < n; i++) {
@@ -432,8 +430,7 @@ static void drum_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const 
     k.extra = (uint8_t)clamp(k.extra + p[P_E4] - 64, 0, 127);
     k.accent = (uint8_t)clamp(acc >> 9, 0, 127);         /* (Q16 -> 0..127) */
     k.tune = (int16_t)(L->st * 16 + (p[P_E1] - 64) * 3 + (p[P_LTUNE0 + ln] - 64) * 3);   /* +-12 semitones, each */
-    if (((const uint32_t *)&k)[0] != ((const uint32_t *)&L->key)[0] ||
-        ((const uint32_t *)&k)[1] != ((const uint32_t *)&L->key)[1]) {
+    if (k.words[0] != L->key.words[0] || k.words[1] != L->key.words[1]) {
         dv_setup(&L->c, &k);                             /* (a parameter moved) */
         L->key = k;
         if (dv_uses_metal(L->c.type))
@@ -446,10 +443,8 @@ static void drum_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const 
     drum_declick(L, y, n, again);
     if ((drum_mute[(uint32_t)(t - trk) % NTRK] >> ln) & 1u)
         return;                                          /* ((1.3) a muted lane rings on unheard) */
-    if (drv > 0) {                                       /* DRV: x1..x4 into the soft clip, the level kept (Q12) */
-        g = 4096 + drv * 3 * 4096 / 127;
-        mk = (int32_t)((19661u << 15) / (uint32_t)softclip((19661 * g) >> 12));
-    }
+    if (drv > 0)                                         /* DRV: x1..x4 into the soft clip, the level kept (Q12) */
+        dv_drive_coef(drv, &g, &mk);
     for (i = 0; i < n; i++) {                            /* x1.25 and the knee below, in 32 bits */
         int32_t s = y[i];
         if (g)

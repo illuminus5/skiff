@@ -42,14 +42,21 @@ static volatile uint8_t fm6_pgen[NTRK];          /* +1 after each write of fm6_p
 static uint8_t fm6_slot[NTRK];                   /* the SLOT value last loaded (main loop); 0xFF = none */
 static uint8_t fm6_own[NTRK][FM6_PACKED];        /* the own patch while SLOT shows a factory one (fm6_poll) */
 static uint8_t fm6_own_ok;                       /* bit tr: fm6_own[tr] holds it */
-static struct {                                  /* the patch through the macros: the audio ISR's copy */
-    uint8_t p[FP_SIZE + 1u];
+typedef struct {                                 /* the patch through the macros: the audio ISR's copy */
+    uint8_t p[FP_NAME];
     uint8_t gen, alg, fb, ok;
-    int16_t e[7];                                /* P_E0..P_E6 it was made with */
+    int8_t e[7];                                 /* P_E0..P_E6 it was made with */
     int32_t dt[6];                               /* DTUN: per operator, Q24 log2 */
-} fm6_eff[NTRK];
+} fm6_eff_t;
+typedef struct {                                 /* per-part audio ISR state (in eng_mem / eng_lite, engines.c) */
+    fm6_note_t n[FM6_POLY];
+    fm6_eff_t eff;
+    int32_t lfo_pmod;                            /* this block's LFO pitch mod (Q24) */
+    uint32_t lfo_amod;                           /* this block's LFO amp mod (Q24) */
+} fm6_part_t;
+/* Skiff: a free-running LFO resumes its phase and S&H sequence when FM6 is selected
+ * again. Keep it outside the engine union, which is cleared at every switch. */
 static fm6_lfo_t fm6_lfo[NTRK];
-static int32_t fm6_lfo_v[NTRK], fm6_lfo_d[NTRK]; /* this block's LFO value and delay (Q24) */
 
 /* ------------------------------------------------------- patch formats --- */
 /* the highest value of each byte of the 155-byte voice */
@@ -263,64 +270,68 @@ static void fm6_macro(uint8_t *p, uint32_t alg, const int16_t *e)
     }
 }
 
-/* the patch through E0..E6 (audio ISR; cheap when nothing changed) */
-static void fm6_sync(const track_t *t)
+static fm6_part_t *fm6_part_of(const track_t *t)
 {
-    uint32_t tr = (uint32_t)(t - trk), k, car, n = 0;
+    return t >= &trk[0] && t < &trk[NPART] ? (fm6_part_t *)eng_part(t) : 0;
+}
+
+/* the patch through E0..E6 (audio ISR; cheap when nothing changed) */
+static void fm6_sync(const track_t *t, fm6_part_t *F, uint32_t tr)
+{
+    uint32_t k, car, n = 0;
     const int16_t *e = &t->p[P_E0];
     int32_t step;
-    if (tr >= NTRK)
-        return;
-    if (fm6_eff[tr].ok && fm6_eff[tr].gen == fm6_pgen[tr]) {
-        for (k = 0; k < 7u && fm6_eff[tr].e[k] == e[k]; k++)
+    if (F->eff.ok && F->eff.gen == fm6_pgen[tr]) {
+        for (k = 0; k < 7u && (int32_t)F->eff.e[k] == e[k]; k++)
             ;
         if (k == 7u)
             return;
     }
-    fm6_eff[tr].gen = fm6_pgen[tr];
-    memcpy(fm6_eff[tr].p, fm6_patch[tr], FP_SIZE);
+    F->eff.gen = fm6_pgen[tr];
+    memcpy(F->eff.p, fm6_patch[tr], FP_NAME);
     for (k = 0; k < 7u; k++)
-        fm6_eff[tr].e[k] = e[k];
+        F->eff.e[k] = (int8_t)e[k];
     {
-        uint8_t *p = fm6_eff[tr].p;
+        uint8_t *p = F->eff.p;
         uint32_t alg = e[0] >= 1 && e[0] <= 32 ? (uint32_t)e[0] - 1u : p[FP_ALG] & 31u;
-        fm6_eff[tr].alg = (uint8_t)alg;
-        fm6_eff[tr].fb = (uint8_t)clamp(p[FP_FB] + e[1], 0, 7);
+        F->eff.alg = (uint8_t)alg;
+        F->eff.fb = (uint8_t)clamp(p[FP_FB] + e[1], 0, 7);
         car = fm6_carriers(alg);
         step = clamp(e[6], 0, 127) * (12 * 13981) / 127;    /* DTUN: up to 12 cents a step (1 cent = 13981) */
         for (k = 0; k < 6u; k++) {                           /* OP1 first: carriers in their order */
             uint32_t ki = 5u - k;
-            fm6_eff[tr].dt[ki] = 0;
+            F->eff.dt[ki] = 0;
             if ((car >> ki) & 1u) {                          /* carriers 0, +1, -1, +2, -2, +3 steps apart */
                 static const int8_t SPREAD[6] = {0, 1, -1, 2, -2, 3};
-                fm6_eff[tr].dt[ki] = SPREAD[n++] * step;
+                F->eff.dt[ki] = SPREAD[n++] * step;
             }
         }
         fm6_macro(p, alg, e);
         fm6_lfo_reset(&fm6_lfo[tr], p);
     }
-    fm6_eff[tr].ok = 1;
+    F->eff.ok = 1;
 }
 
 /* --------------------------------------------------------------- voice --- */
-static fm6_note_t *fm6_note_of(track_t *t, voice_t *v)
+static fm6_note_t *fm6_note_of(fm6_part_t *F, track_t *t, voice_t *v)
 {
     uint32_t i;
-    if (t < &trk[0] || t >= &trk[NPART])
+    if (!F)
         return 0;
     i = (uint32_t)(v - t->v);
-    return i < FM6_POLY ? &((fm6_note_t *)eng_part(t))[i] : 0;   /* (Skiff: the part's shared area, engines.c) */
+    return i < FM6_POLY ? &F->n[i] : 0;   /* (Skiff: the part's shared area, engines.c) */
 }
 
 static void fm6_note_on(track_t *t, voice_t *v)
 {
-    fm6_note_t *n = fm6_note_of(t, v);
-    uint32_t tr = (uint32_t)(t - trk);
+    fm6_part_t *F = fm6_part_of(t);
+    fm6_note_t *n = fm6_note_of(F, t, v);
     const uint8_t *p;
     if (!n)
         return;
-    fm6_sync(t);
-    p = fm6_eff[tr].p;
+    uint32_t tr = trk_index(t);
+    fm6_sync(t, F, tr);
+    p = F->eff.p;
     fm6_note_init(n, p, (int32_t)v->note + p[FP_TRNSP] - 24, v->mvel ? v->mvel : v->vel,
                   (!v->env && !v->env_out) || !n->live);    /* from silence: phases and gains from 0 */
     fm6_lfo_key(&fm6_lfo[tr]);
@@ -328,22 +339,41 @@ static void fm6_note_on(track_t *t, voice_t *v)
 
 static void fm6_block(track_t *t)       /* once a block and part: the macros, the LFO */
 {
-    uint32_t tr = (uint32_t)(t - trk);
-    if (tr >= NTRK)
+    fm6_part_t *F = fm6_part_of(t);
+    const uint8_t *p;
+    int32_t lfo_v, lfo_d, senslfo, pmod;
+    uint32_t lpmd, lamd, pmd, amd, amod;
+    if (!F)
         return;
-    fm6_sync(t);
-    fm6_lfo_v[tr] = fm6_lfo_sample(&fm6_lfo[tr]);
-    fm6_lfo_d[tr] = fm6_lfo_delay(&fm6_lfo[tr]);
+    uint32_t tr = trk_index(t);
+    fm6_sync(t, F, tr);
+    lfo_v = fm6_lfo_sample(&fm6_lfo[tr]);
+    lfo_d = fm6_lfo_delay(&fm6_lfo[tr]);
+    p = F->eff.p;
+    lpmd = p[FP_LPMD];
+    if (lpmd >= 100u)
+        lpmd %= 100u;
+    lamd = p[FP_LAMD];
+    if (lamd >= 100u)
+        lamd %= 100u;
+    pmd = (uint32_t)((lpmd * 165u) >> 6) * (uint32_t)lfo_d;   /* Q32 */
+    senslfo = FM6_PMS[p[FP_LPMS] & 7u] * (lfo_v - (1 << 23));
+    pmod = (int32_t)(((int64_t)pmd * senslfo) >> 39);
+    pmod = pmod < 0 ? -pmod : pmod;
+    F->lfo_pmod = senslfo < 0 ? -pmod : pmod;
+    amd = (uint32_t)((lamd * 165u) >> 6);
+    amod = (uint32_t)(((int64_t)amd * lfo_d) >> 8);           /* Q24 */
+    F->lfo_amod = (uint32_t)(((int64_t)amod * ((1 << 24) - lfo_v)) >> 24);
 }
 
 /* every carrier has gone silent for good: the voice ends (voice.c, engine_t.done) */
 static int fm6_done(track_t *t, voice_t *v)
 {
-    fm6_note_t *n = fm6_note_of(t, v);
-    uint32_t tr = (uint32_t)(t - trk);
+    fm6_part_t *F = fm6_part_of(t);
+    fm6_note_t *n = fm6_note_of(F, t, v);
     if (!n || !n->live)
         return 1;
-    if (!fm6_note_done(n, fm6_eff[tr].p, fm6_eff[tr].alg))
+    if (!fm6_note_done(n, F->eff.p, F->eff.alg))
         return 0;
     n->live = 0;
     return 1;
@@ -351,30 +381,33 @@ static int fm6_done(track_t *t, voice_t *v)
 
 static void fm6_render(track_t *t, voice_t *v, int32_t *out, uint32_t len, const vmod_t *m)
 {
-    fm6_note_t *n = fm6_note_of(t, v);
-    uint32_t tr = (uint32_t)(t - trk), i;
+    fm6_part_t *F = fm6_part_of(t);
+    fm6_note_t *n = fm6_note_of(F, t, v);
+    uint32_t i;
     const uint8_t *p;
-    int32_t bus[FM6_N], lf, fb, lvl, k, a, da;
+    int32_t bus[FM6_N], lf, fb, lvl, k, a, da, dc;
     if (!n || !n->live || len != FM6_N)
         return;
-    p = fm6_eff[tr].p;
+    p = F->eff.p;
     if (!v->gate && n->down)
         fm6_note_key(n, p, 0);
     lf = fm6_note_logfreq(m->pitch16 + (p[FP_TRNSP] - 24) * 16, m->fine);
-    fb = clamp(fm6_eff[tr].fb + ((m->shape - (64 << 8)) >> 11), 0, 7);
+    fb = clamp(F->eff.fb + ((m->shape - (64 << 8)) >> 11), 0, 7);
     lvl = clamp(t->p[P_E2], -64, 63) * 24 + clamp(m->cutoff >> 8, -150, 150) * 16;   /* microsteps */
-    if (!fm6_note_compute(n, p, bus, fm6_lfo_v[tr], fm6_lfo_d[tr], lf, fm6_eff[tr].alg, fb, fm6_eff[tr].dt, lvl << 16))
+    if (!fm6_note_compute(n, p, bus, F->lfo_pmod, F->lfo_amod, lf, F->eff.alg, fb, F->eff.dt, lvl * 65536))
         return;                                         /* every carrier below the threshold */
     /* the voice's amplitude ramp x VOICE_FS (one carrier at full: VOICE_FS / 2), six voices in unison ~ one */
     k = t->p[P_VOICE] == V_UNISON ? VOICE_FS * 2 / 5 : VOICE_FS;
     a = mulq15(m->amp0, k);
     da = (mulq15(m->amp1, k) - a) >> FM6_LG_N;
+    dc = n->dc;
     for (i = 0; i < FM6_N; i++) {
-        int32_t x = bus[i] - n->dc;
-        n->dc += x >> 10;                                 /* a one-pole high-pass, ~7 Hz: FM puts sidebands at 0 Hz */
+        int32_t x = bus[i] - dc;
+        dc += x >> 10;                                    /* a one-pole high-pass, ~7 Hz: FM puts sidebands at 0 Hz */
         a += da;
         out[i] += (int32_t)(((int64_t)x * a) >> 26);
     }
+    n->dc = dc;
 }
 
 /* --------------------------------------------------------- the engine --- */

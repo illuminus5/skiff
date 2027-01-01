@@ -165,7 +165,7 @@ static void al_flush(void)                      /* a canvas blitted or begun: de
 static int32_t icon_cell(uint32_t *size, uint32_t id);
 static void hk_icon(int32_t x, int32_t y, uint32_t size, uint32_t id);   /* (after the icons: their cells' nibbles) */
 #define GFX_HOOK_ALIGN(x0, y0, x1, y1, mode, tag) hk_align(x0, (y0) + cv_oy, x1, (y1) + cv_oy, mode, tag)
-#define GFX_HOOK_PEN(y, f) (al_n ? (al_cy0 = (y) + cv_oy + (f)->g[glyph((f), 'H')].by, al_cy1 = al_cy0 + (f)->g[glyph((f), 'H')].bh) : 0)
+#define GFX_HOOK_PEN(y, f) do { if (al_n) { aag_t _g; aag_get((f), glyph((f), 'H'), &_g); al_cy0 = (y) + cv_oy + _g.by; al_cy1 = al_cy0 + _g.bh; } } while (0)
 #define GFX_HOOK_ITEM(x0, y0, x1, y1) al_item(x0, (y0) + cv_oy, x1, (y1) + cv_oy, 1, "cushion")
 #define GFX_HOOK_ICON(x, y, size, id) hk_icon(x, (y) + cv_oy, size, id)
 static char splash_seen[96];                    /* the splash scene: its texts as drawn, '|' between (draw) */
@@ -268,9 +268,9 @@ static void lg_hook(const char *s, int why)
 /* an icon drawn: its ink, read from its cell's nibbles here (not icons.c icon_ink's table: measured, not trusted) */
 /* n alpha values of a cell from its bit stream (the canonical Huffman code AI_HC, as gen_aa_font.py huff_unpack:
  * decoded here bit by bit, not by gfx.c's table) */
-static void icon_unpack(const uint8_t *d, uint8_t *out, uint32_t n)
+static void icon_unpack(const uint8_t *d, uint32_t bit_off, uint8_t *out, uint32_t n)
 {
-    uint32_t k = 0, pos = 0;
+    uint32_t k = 0, pos = bit_off;
     while (k < n) {
         uint32_t code = 0, first = 0, idx = 0, len, s, r;
         for (len = 0; len < 15u; len++) {
@@ -287,16 +287,20 @@ static void icon_unpack(const uint8_t *d, uint8_t *out, uint32_t n)
 }
 static void hk_icon(int32_t x, int32_t y, uint32_t size, uint32_t id)
 {
-    int32_t k, x0 = 99, y0 = 99, x1 = -1, y1 = -1;
-    uint32_t i;
+    int32_t k, b[4], x0 = 99, y0 = 99, x1 = -1, y1 = -1;
+    uint32_t i, bw, bh, bit;
     const uint8_t *c;
     uint8_t cell[24 * 24];
     if (!al_n || (k = icon_cell(&size, id)) < 0) return;
-    c = size == 24u ? AI24_DATA + AI24_OFF[k] : size == 16u ? AI16_DATA + AI16_OFF[k] : AI12_DATA + AI12_OFF[k];
-    icon_unpack(c, cell, size * size);
-    for (i = 0; i < size * size; i++)
+    icon_ink_cell(size, (uint32_t)k, b);
+    bw = (uint32_t)(b[2] - b[0]);
+    bh = (uint32_t)(b[3] - b[1]);
+    c = size == 24u ? AI24_DATA : size == 16u ? AI16_DATA : AI12_DATA;
+    bit = size == 24u ? AI24_OFF[k] : size == 16u ? AI16_OFF[k] : AI12_OFF[k];
+    icon_unpack(c, bit, cell, bw * bh);
+    for (i = 0; i < bw * bh; i++)
         if (cell[i]) {
-            int32_t px = (int32_t)(i % size), py = (int32_t)(i / size);
+            int32_t px = b[0] + (int32_t)(i % bw), py = b[1] + (int32_t)(i / bw);
             if (px < x0) x0 = px;
             if (px + 1 > x1) x1 = px + 1;
             if (py < y0) y0 = py;

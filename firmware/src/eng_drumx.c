@@ -127,10 +127,8 @@ static void drumx_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const
            p[P_E6], p[P_E5], y, n);
     if ((drum_mute[(uint32_t)(t - trk) % NTRK] >> lane) & 1u)
         return;                                          /* ((1.3) a muted lane rings on unheard, as DRUM's) */
-    if (drv > 0) {                                       /* DRV: x1..x4 into the soft clip, the level kept (Q12) */
-        g = 4096 + drv * 3 * 4096 / 127;
-        mk = (int32_t)((19661u << 15) / (uint32_t)softclip((19661 * g) >> 12));
-    }
+    if (drv > 0)                                         /* DRV: x1..x4 into the soft clip, the level kept (Q12) */
+        dv_drive_coef(drv, &g, &mk);
     for (i = 0; i < n; i++) {                            /* x1.25 and the knee below, in 32 bits (as DRUM's) */
         int32_t s = y[i];
         if (g)
@@ -237,6 +235,7 @@ static const dx_lane_t DX_KITS[][8] = {
         {DX_MODE(DXW_SINE, DXF_LP, 0) | DXM_SINE << 5, {70, 127, 50, 0, 40}, {80, 127, 60, 0, 60}},   /* BELL */
     },
 };
+#define DX_KIT_DEF (DX_KITS[0])
 static const uint8_t DRUMX_PKIT[] = {0, 0, 1, 2, 3, 4, 5, 6, 7, 8};
 _Static_assert(sizeof DRUMX_PKIT == NELEM(DRUMX_PRESETS), "a kit (or none) per DRUM-X preset");
 _Static_assert(NELEM(DRUMX_PRESETS) <= 64u, "its favourites end before THEME CUSTOM's colours (ui.c CPAL_COLS)");

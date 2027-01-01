@@ -44,6 +44,14 @@ static __attribute__((noinline)) void ed_b(uint32_t v)   /* ((#21) a call: small
         ed_out[ed_n++] = (uint8_t)(v & 0x7Fu);
 }
 static void ed_bs(const uint8_t *p, uint32_t n) { while (n--) ed_b(*p++); }   /* (Skiff 2.0) a table's bytes */
+#define ED_U7_DEFINED 1
+static __attribute__((noinline)) void ed_u7(uint32_t v, uint32_t n)
+{
+    while (n--) {
+        ed_b(v);
+        v >>= 7;
+    }
+}
 static void ed_v(int32_t v)
 {
     uint32_t u = (uint32_t)(clamp(v, -8192, 8191) + 8192);
@@ -53,7 +61,7 @@ static void ed_v(int32_t v)
 static void ed_str(const char *s, uint32_t max)   /* ASCII, 0-terminated */
 {
     uint32_t i;
-    for (i = 0; s && s[i] && i < max; i++)
+    for (i = 0; s && i < max && s[i]; i++)
         ed_b((uint8_t)s[i] & 0x7Fu);
     ed_b(0);
 }
@@ -82,7 +90,12 @@ static uint32_t ed_unpack7(const uint8_t *a, uint32_t na, uint8_t *out, uint32_t
     }
     return na ? 0u : n;
 }
+#ifdef ST_BUF_SHARED
+_Static_assert(ST_PAYLOAD_MAX >= 512u, "st_buf holds ed_smp_buf");
+#define ed_smp_buf st_buf
+#else
 static uint8_t ed_smp_buf[512] __attribute__((aligned(4)));
+#endif
 static uint32_t ed_smp_slot(uint32_t k) { return SMP_USER_BASE + k * SMP_USER_SIZE; }
 static void ed_smp_inval(uint32_t k)
 {
@@ -117,6 +130,9 @@ static int ed_smp_end(uint32_t k, const uint8_t *a, uint32_t na)
 #if BOARD_SMK37
     if (!SMP_USER_HAS(k))
         return 4;                                  /* SMK: USR2 / USR3 have no flash */
+#endif
+#ifdef ST_BUF_SHARED
+    st_buf_inval();
 #endif
     if (ed_unpack7(a, na, ed_smp_buf, sizeof(smp_user_hdr_t)) != sizeof(smp_user_hdr_t))
         return 1;
@@ -411,33 +427,31 @@ static void ed_motion_reply(uint32_t k, uint32_t rc, uint32_t kinds)
 }
 static int ed_args_ok(uint32_t cmd, const uint8_t *a, uint32_t n)
 {
+    static const struct { uint8_t cmd, n; } FIX[] = {
+        {ED_INFO, 0}, {ED_DUMP, 0}, {ED_SMP_INFO, 0}, {ED_PING, 0}, {ED_UI_STATE, 0}, {ED_UI_PALETTES, 0},
+        {ED_STEP_GET, 1}, {ED_NAMES, 1}, {ED_SMP_BEGIN, 1}, {ED_SMP_ERASE, 1}, {ED_UP_GET, 1},
+        {ED_UP_LOAD, 1}, {ED_UP_ERASE, 1}, {ED_WATCH, 1}, {ED_TRACK_DUMP, 1}, {ED_MENU_DESC, 1},
+#if FELUCCA_CAST
+        {ED_CAST, 1},
+#endif
+        {ED_GET, 2}, {ED_DESC, 2}, {ED_PRESET, 2}, {ED_PROJECT, 2}, {ED_UP_LIST, 2},
+        {ED_MENU_SET, 3}, {ED_SET, 4},
+    };
+    for (uint32_t i = 0; i < NELEM(FIX); i++)
+        if (FIX[i].cmd == cmd)
+            return n == FIX[i].n;
     switch (cmd) {
-    case ED_INFO: case ED_DUMP: case ED_SMP_INFO: case ED_PING:
-    case ED_UI_STATE: case ED_UI_PALETTES:
-        return !n;
-    case ED_GET: case ED_DESC: case ED_PRESET: case ED_PROJECT: case ED_UP_LIST:
     case ED_TRACK_PARAM:
-        return n == 2u || (cmd == ED_TRACK_PARAM && n == 4u);
-    case ED_SET:
-        return n == 4u;
-    case ED_STEP_GET: case ED_NAMES: case ED_SMP_BEGIN: case ED_SMP_ERASE:
-    case ED_UP_GET: case ED_UP_LOAD: case ED_UP_ERASE: case ED_WATCH: case ED_TRACK_DUMP: case ED_MENU_DESC:
-        return n == 1u;
-    case ED_MENU_SET:
-        return n == 3u;
+        return n == 2u || n == 4u;
     case ED_TRANSPORT: case ED_PROJ_NAME:
         return ed_project_args_ok(cmd, a, n);
     case ED_POOL: case ED_LIST: case ED_PERFORM: case ED_LIST2:
         return ed_song_args_ok(cmd, a, n);
     case ED_KIT_GET:                                   /* (Skiff W3) a lane; a lane and its 15 values, each in range */
         return n == 1u && a[0] < 8u;
-#if FELUCCA_CAST
-    case ED_CAST:
-        return n == 1u;
-#if FELUCCA_PANEL
+#if FELUCCA_CAST && FELUCCA_PANEL
     case ED_PANEL:                                     /* (2.7) the held buttons and keys, or a knob's turns */
         return (n == 7u && !a[0]) || (n == 3u && a[0] == 1u && a[1] < NE);
-#endif
 #endif
     case ED_KIT_PUT: {
         uint32_t i;
@@ -489,7 +503,11 @@ static void ed_smp_mix(const uint8_t *f, uint32_t n)
             for (i = 0; i < 48u; i++)
                 x[i] = a[1u + i];                          /* (SysEx bytes: 0..127) */
             smx_save |= (uint8_t)(1u << k);                /* (slice_store.c, once stopped) */
+#if FELUCCA_FLASH && FELUCCA_SLICE
+            rc = !slc_rec_room(k) ? 2u : 0u;
+#else
             rc = ((const smp_user_hdr_t *)smp_user_xip(k))->data_len > SMP_USER_SIZE - 0x1000u - SMP_USER_DATA ? 2u : 0u;
+#endif
             ui.force = 1;
         }
     }
@@ -533,6 +551,55 @@ static __attribute__((noinline)) void ed_panel(const uint8_t *a)
 }
 #endif
 
+static __attribute__((noinline)) void ed_up_get(uint32_t slot)
+{
+    int16_t v[P_COUNT];
+    const up_rec_t *r = up_rec(slot);
+    uint32_t i, u = (uint32_t)up_used(slot), p = u && up_pat(r), g = u && up_grid(r);
+    if (u)
+        up_values(r, v);                                   /* today's P_* order, clamped */
+    ed_b(slot);
+    ed_b(u);
+    ed_b(u ? r->engine : 0u);
+    ed_str(u ? r->name : "", 12);
+    for (i = 0; i < P_COUNT; i++)
+        ed_v(u ? v[i] : 0);
+    for (i = 0; i < 16u; i++) {                            /* ((2.0) a version 6 record: none, rests) */
+        ed_b(p ? r->note[i] & 0x7Fu : 0u);
+        ed_b(p ? r->flags[i] & 0x7Fu : 0u);
+    }
+    ed_b(g);                                               /* kind: 1 = a drum grid, then bit 7 of each step's */
+    for (i = 0; g && i < 16u; i++)                         /* hits (bit 0) and accents (bit 1) */
+        ed_b((uint32_t)(r->note[i] >> 7) | (uint32_t)(r->flags[i] >> 7) << 1);
+}
+static __attribute__((noinline)) void ed_up_put(const uint8_t *a, uint32_t na)
+{
+    up_rec_t r;
+    int16_t v[P_COUNT];
+    uint32_t slot = 0, i, rc = (uint32_t)up_parse_v(a, na, &r, &slot, v);
+    if (!rc && ed_flash_stop())
+        rc = 2;
+    if (!rc) {
+        for (i = 0; i < P_COUNT; i++)                      /* each value inside its range */
+            v[i] = (int16_t)param_fit(param_desc_of(r.engine, i), v[i]);
+        up_set_sound(&r, v);                               /* ((2.0) stored as version 6: by id, its pattern not) */
+        rc = up_put(slot, &r) ? 2u : 0u;
+    }
+    ed_b(a[0]);
+    ed_b(rc);
+}
+static void ed_step_cmd(uint32_t k, uint32_t idx, const uint8_t *put, uint32_t np, int with_trk)
+{
+    step_t *st = &trk[k].step[idx];
+    if (put)
+        ed_step_put(st, put, np);
+    if (k == song.sel)
+        ed_w.st[idx] = ed_step_sig(st);
+    if (with_trk)
+        ed_b(k);
+    ed_b(idx);
+    ed_step_reply(st);
+}
 static void ed_handle(const uint8_t *f, uint32_t n)   /* f: the bytes between F0 and F7 */
 {
     if (n < 4u)
@@ -542,6 +609,7 @@ static void ed_handle(const uint8_t *f, uint32_t n)   /* f: the bytes between F0
     uint32_t na = n - 4u;
     int16_t *vp;
     const param_desc_t *d;
+    ed_load_t lb;
     if (!ed_args_ok(cmd, a, na))
         return;
     if ((cmd >= ED_SMP_BEGIN && cmd <= ED_SMP_INFO) || (cmd >= ED_BACKUP_LIST && cmd <= ED_BACKUP_PUT))
@@ -578,8 +646,17 @@ static void ed_handle(const uint8_t *f, uint32_t n)   /* f: the bytes between F0
         break;
     }
     case ED_INFO: {
-        /* the tags after the engines (tag, version, its bytes): (Skiff 2.0) their constant runs as tables */
-        static const uint8_t TAGS1[] = {
+        /* the constant header and tags as tables: (Skiff 2.0) */
+        _Static_assert(ENGI_GRAIN < NENGINES && ENGI_PHYS < NENGINES, "light-track engine mask");
+        static const uint8_t INFO_H[5] = {
+            NENGINES,
+            P_COUNT > 127u ? 127u : P_COUNT,            /* ((1.3) more: INFO 49 01) */
+            G_COUNT,
+            NSTEP,
+            P_E0 > 127u ? 127u : P_E0,
+        };
+        static const uint8_t INFO_M[4] = {NTRK, CHAIN_ROWS, 0x55, 1};
+        static const uint8_t TAGS[] = {
             0x4d, 1, MOTION_MAX, 1,                     /* motion + chance v1 */
             0x42, 1, 3,                                 /* bounded full-backup read + restore */
             0x46, 1, FM6_NFACTORY, 0,                   /* FM6 patches: cmds 68..71 (no bank since 1.0.3) */
@@ -589,9 +666,13 @@ static void ed_handle(const uint8_t *f, uint32_t n)   /* f: the bytes between F0
                                                          * user preset patches (FM6 target 3, backup id 9) */
             0x4E, 1, ED_MENU_N,                         /* MENU settings: cmds 72, 73; the items MENU_DESC offers */
             0x52, 1, 4,                                 /* RATCH: a step's ratchet (1..4 hits) after its chance */
-            0x4C, 1, 1};                                /* 1.1 parameter locks: MOTION ops 5..7, the kinds after the
+            0x4C, 1, 1,                                 /* 1.1 parameter locks: MOTION ops 5..7, the kinds after the
                                                          * records */
-        static const uint8_t TAGS2[] = {
+            0x54, 1,                                    /* (Skiff phase 6) light tracks: tracks past NHEAVY, engines */
+            (uint8_t)(((1u << NTRK) - 1u) ^ ((1u << NHEAVY) - 1u)),
+            (uint8_t)(((1u << ENGI_PHYS) | (1u << ENGI_GRAIN)) & 127u),
+            (uint8_t)((((1u << ENGI_PHYS) | (1u << ENGI_GRAIN)) >> 7) & 127u),
+            (uint8_t)((((1u << ENGI_PHYS) | (1u << ENGI_GRAIN)) >> 14) & 127u),
             0x43, 1, TC_COUNT,                          /* (Skiff W1) a step's FLAM, COND (TC_COUNT of them), NUDGE
                                                          * after its ratchet */
             0x4B, 1, 8,                                 /* (Skiff W3) the DRUM-X kit: KIT_GET, KIT_PUT, its 8 lanes */
@@ -610,40 +691,24 @@ static void ed_handle(const uint8_t *f, uint32_t n)   /* f: the bytes between F0
 #endif
         };
         ed_str("FELUCCA " FELUCCA_VERSION, 24);
-        ed_b(NENGINES);
-        ed_b(P_COUNT > 127u ? 127u : P_COUNT);            /* ((1.3) more: INFO 49 01) */
-        ed_b(G_COUNT);
-        ed_b(NSTEP);
-        ed_b(P_E0 > 127u ? 127u : P_E0);
+        ed_bs(INFO_H, sizeof INFO_H);
         for (i = 0; i < NENGINES; i++)
             ed_str(ENGINES[i]->name, 8);
-        ed_b(NTRK);                                       /* v3 */
-        ed_b(CHAIN_ROWS);                                  /* v6 (an editor reads the tags after it only then) */
-        ed_b(0x55); ed_b(1); ed_b(ed_ui_caps());             /* tagged preferences v1: commands 34..38 */
-        ed_bs(TAGS1, sizeof TAGS1);
-        {   /* (Skiff phase 6) light tracks: 54 01, the tracks past NHEAVY (a bit each), then the engines they may not
-             * play (21 bits, 7 a byte: engines.c eng_allowed) */
-            uint32_t tm = 0, em = 0;
-            for (i = NHEAVY; i < NTRK; i++)
-                tm |= 1u << i;
-            for (i = 0; i < NENGINES; i++)
-                em |= (uint32_t)!eng_allowed(NHEAVY, i) << i;
-            ed_b(0x54); ed_b(1); ed_b(tm); ed_b(em & 127u); ed_b(em >> 7 & 127u); ed_b(em >> 14 & 127u);
-        }
-        ed_bs(TAGS2, sizeof TAGS2);
+        ed_bs(INFO_M, sizeof INFO_M);                    /* v3 NTRK, v6 CHAIN_ROWS, tagged preferences v1 */
+        ed_b(ed_ui_caps());
+        ed_bs(TAGS, sizeof TAGS);
         break;
     }
     case ED_GET:
     case ED_SET:
-        if (na < 2u || !(d = ed_desc(a[0], a[1], &vp)))
+        if (!(d = ed_desc(a[0], a[1], &vp)))
             return;
-        if (cmd == ED_SET && na >= 4u) {
+        if (cmd == ED_SET) {
             if (a[0] == 1 && a[1] == G_ENGSEL) {          /* engine change: the safe path (1 without FELUCCA_FM4:
                                                            * DIGITAL's first preset, as FM6) */
-                ed_load_t b;
-                ed_load_before(&b);
+                ed_load_before(&lb);
                 set_engine((uint32_t)clamp(ed_rv(a + 2), 0, NENGINES - 1));
-                ed_load_after(&b);
+                ed_load_after(&lb);
             } else if (d->max > d->min) {
                 *vp = (int16_t)enum_orig(d, clamp(ed_rv(a + 2), d->min, d->max));
                 if (a[0] != 1u) {
@@ -669,7 +734,7 @@ static void ed_handle(const uint8_t *f, uint32_t n)   /* f: the bytes between F0
             ed_v(song.g[i]);
         break;
     case ED_DESC:
-        if (na < 2u || !(d = ed_desc(a[0], a[1], &vp)))
+        if (!(d = ed_desc(a[0], a[1], &vp)))
             return;
         ed_b(a[0]);
         ed_b(a[1]);
@@ -684,24 +749,15 @@ static void ed_handle(const uint8_t *f, uint32_t n)   /* f: the bytes between F0
                 ed_str(d->names[i], 8);
         break;
     case ED_STEP_GET:
-    case ED_STEP_SET: {
-        step_t *st;
-        if (na < 1u || a[0] >= NSTEP)
+    case ED_STEP_SET:
+        if (a[0] >= NSTEP)
             return;
-        st = &TSEL->step[a[0]];
-        if (cmd == ED_STEP_SET && na >= 9u) {
-            ed_step_put(st, a + 1, na - 1u);
-        }
-        ed_w.st[a[0]] = ed_step_sig(&TSEL->step[a[0]]);
-        ed_b(a[0]);
-        ed_step_reply(&TSEL->step[a[0]]);
+        ed_step_cmd(song.sel, a[0], cmd == ED_STEP_SET ? a + 1 : 0, na - 1u, 0);
         break;
-    }
-    case ED_PRESET: {                                      /* engine, preset */
-        ed_load_t b;
-        if (na < 2u || a[0] >= NENGINES)
+    case ED_PRESET:                                        /* engine, preset */
+        if (a[0] >= NENGINES)
             return;
-        ed_load_before(&b);
+        ed_load_before(&lb);
 #if !FELUCCA_FM4 && FELUCCA_LEGACY
         if (a[0] == ENGI_DIGITAL)                          /* a DIGITAL preset (retired): its sound, as FM6 ((2.0) */
             fm4_load_preset(TSEL, a[1]);                   /* FM6's preset a[1]: set_engine_of) */
@@ -711,14 +767,13 @@ static void ed_handle(const uint8_t *f, uint32_t n)   /* f: the bytes between F0
             if (a[0] == TSEL->eng_req || !set_engine(a[0]))   /* ((Skiff phase 6) refused: not its preset either) */
                 apply_preset(a[1]);
         }
-        ed_load_after(&b);
+        ed_load_after(&lb);
         ui.force = 1;
         ed_b(ed_eng(TSEL));
         ed_b(TSEL->preset);
         break;
-    }
     case ED_PROJECT:                                       /* 0 = load, 1 = save, 2 = query; slot 0..3 */
-        if (na < 2u || a[0] > 2u || a[1] >= 4u)
+        if (a[0] > 2u || a[1] >= 4u)
             return;
         if (a[0] == 1u) {
             if (ed_flash_stop() || project_save(a[1]))
@@ -731,7 +786,7 @@ static void ed_handle(const uint8_t *f, uint32_t n)   /* f: the bytes between F0
         ed_b(project_used(a[1] & 3u));
         break;
     case ED_NAMES:                                         /* preset names of an engine */
-        if (na < 1u || a[0] >= NENGINES)
+        if (a[0] >= NENGINES)
             return;
         ed_b(a[0]);
         ed_b(ENGINES[a[0]]->npresets);
@@ -742,7 +797,7 @@ static void ed_handle(const uint8_t *f, uint32_t n)   /* f: the bytes between F0
         break;
     case ED_SMP_BEGIN:                                     /* slot -> slot, rc */
     case ED_SMP_ERASE:
-        if (na < 1u || a[0] >= SMP_USER_SLOTS || !flash_ok)
+        if (a[0] >= SMP_USER_SLOTS || !flash_ok)
             return;
         ed_b(a[0]);
         ed_b(ed_flash_stop() || ed_smp_erase(a[0], cmd == ED_SMP_ERASE) ? 1u : 0u);
@@ -752,6 +807,9 @@ static void ed_handle(const uint8_t *f, uint32_t n)   /* f: the bytes between F0
         if (na < 5u || a[0] >= SMP_USER_SLOTS || !flash_ok)
             return;
         off = (uint32_t)a[1] | (uint32_t)a[2] << 7 | (uint32_t)a[3] << 14;
+#ifdef ST_BUF_SHARED
+        st_buf_inval();
+#endif
         len = ed_unpack7(a + 4, na - 4u, ed_smp_buf, 256u);
         if (off < SMP_USER_DATA || (off & 0xFFu) || !len || off + len > SMP_USER_SIZE)
             rc = 1;
@@ -771,9 +829,7 @@ static void ed_handle(const uint8_t *f, uint32_t n)   /* f: the bytes between F0
                 rc = 3;
         }
         ed_b(a[0]);
-        ed_b(off);
-        ed_b(off >> 7);
-        ed_b(off >> 14);
+        ed_u7(off, 3u);
         ed_b(rc);
         break;
     }
@@ -796,11 +852,7 @@ static void ed_handle(const uint8_t *f, uint32_t n)   /* f: the bytes between F0
         }
         break;
     case ED_UP_LIST: {                                     /* start, count -> start, count, total, per slot: used, engine, name */
-        uint32_t s0, cnt;
-        if (na < 2u)
-            return;
-        s0 = a[0];
-        cnt = a[1] > 16u ? 16u : a[1];
+        uint32_t s0 = a[0], cnt = a[1] > 16u ? 16u : a[1];
         if (s0 >= UP_SLOTS)
             cnt = 0;
         else if (s0 + cnt > UP_SLOTS)
@@ -809,63 +861,25 @@ static void ed_handle(const uint8_t *f, uint32_t n)   /* f: the bytes between F0
         ed_b(cnt);
         ed_b(UP_SLOTS);
         for (i = s0; i < s0 + cnt; i++) {
-            char nm[13] = {0};
-            uint32_t j, u = (uint32_t)up_used(i);
-            for (j = 0; u && j < 12u; j++)
-                nm[j] = up_rec(i)->name[j];
+            const up_rec_t *r = up_rec(i);
+            uint32_t u = (uint32_t)up_used(i);
             ed_b(u);
-            ed_b(u ? up_rec(i)->engine : 0u);
-            ed_str(nm, 12);
+            ed_b(u ? r->engine : 0u);
+            ed_str(u ? r->name : "", 12);
         }
         break;
     }
-    case ED_UP_GET: {                                      /* slot -> slot, used, engine, name, P_COUNT x v14, 16 x (note,
+    case ED_UP_GET:                                        /* slot -> slot, used, engine, name, P_COUNT x v14, 16 x (note,
                                                             * flags), (v5) kind [, 16 x hi] (upreset.c up_parse) */
-        int16_t v[P_COUNT];
-        char nm[13] = {0};
-        const up_rec_t *r;
-        uint32_t u;
-        if (na < 1u || a[0] >= UP_SLOTS)
+        if (a[0] >= UP_SLOTS)
             return;
-        r = up_rec(a[0]);
-        u = (uint32_t)up_used(a[0]);
-        if (u)
-            up_values(r, v);                               /* today's P_* order, clamped */
-        for (i = 0; u && i < 12u; i++)
-            nm[i] = r->name[i];
-        ed_b(a[0]);
-        ed_b(u);
-        ed_b(u ? r->engine : 0u);
-        ed_str(nm, 12);
-        for (i = 0; i < P_COUNT; i++)
-            ed_v(u ? v[i] : 0);
-        for (i = 0; i < 16u; i++) {                        /* ((2.0) a version 6 record: none, rests) */
-            ed_b(u && up_pat(r) ? r->note[i] & 0x7Fu : 0u);
-            ed_b(u && up_pat(r) ? r->flags[i] & 0x7Fu : 0u);
-        }
-        ed_b(u && up_grid(r));                  /* kind: 1 = a drum grid, then bit 7 of each step's */
-        for (i = 0; u && up_grid(r) && i < 16u; i++)   /* hits (bit 0) and accents (bit 1) */
-            ed_b((uint32_t)(r->note[i] >> 7) | (uint32_t)(r->flags[i] >> 7) << 1);
+        ed_up_get(a[0]);
         break;
-    }
-    case ED_UP_PUT: {                                      /* slot, engine, name, values, pattern -> slot, rc */
-        static up_rec_t r;
-        uint32_t slot = 0, rc;
+    case ED_UP_PUT:                                        /* slot, engine, name, values, pattern -> slot, rc */
         if (na < 1u)
             return;
-        rc = (uint32_t)up_parse(a, na, &r, &slot);
-        if (!rc && ed_flash_stop())
-            rc = 2;
-        if (!rc) {
-            int16_t v[P_COUNT];
-            up_values(&r, v);                              /* each value inside its range */
-            up_set_sound(&r, v);                           /* ((2.0) stored as version 6: by id, its pattern not) */
-            rc = up_put(slot, &r) ? 2u : 0u;
-        }
-        ed_b(a[0]);
-        ed_b(rc);
+        ed_up_put(a, na);
         break;
-    }
     case ED_UP_STORE: {                                    /* slot, name -> slot, rc */
         char nm[13] = {0};
         uint32_t n0, rc = 1;
@@ -886,21 +900,15 @@ static void ed_handle(const uint8_t *f, uint32_t n)   /* f: the bytes between F0
         break;
     }
     case ED_UP_LOAD:                                       /* slot -> slot, rc */
-        if (na < 1u)
-            return;
         ed_b(a[0]);
         ed_b(a[0] < UP_SLOTS && !up_load(a[0]) ? 0u : 1u);
         break;
     case ED_UP_ERASE:
-        if (na < 1u)
-            return;
         ed_b(a[0]);
         ed_b(a[0] >= UP_SLOTS ? 1u : ed_flash_stop() || up_put(a[0], 0) ? 2u : 0u);
         break;
     case ED_WATCH: {                                       /* on -> on */
         uint32_t keep, v4was = ed_w.v4;
-        if (na < 1u)
-            return;
         keep = ed_w.on && ed_w.resets == usb.resets && (a[0] & 1u);   /* already watching: the changes not yet */
         ed_w.on = a[0] & 1u;                                          /* pushed stay pending (INFO 53 01 bit 0) */
         ed_w.v4 = (uint8_t)(ed_w.on && (a[0] & 2u));     /* v4: also TRACK_CHANGED; the reply says it is known */
@@ -925,89 +933,79 @@ static void ed_handle(const uint8_t *f, uint32_t n)   /* f: the bytes between F0
         ed_b(song.sel);
         ed_b(NTRK);
         for (i = 0; i < NTRK; i++) {
-            ed_b(ed_eng(&trk[i]));
-            ed_b(trk[i].preset);
-            ed_v(trk[i].p[P_LEVEL]);
-            ed_b(trk[i].p[P_MUTE] != 0);
+            track_t *t = &trk[i];
+            ed_b(ed_eng(t));
+            ed_b(t->preset);
+            ed_v(t->p[P_LEVEL]);
+            ed_b(t->p[P_MUTE] != 0);
             ed_b((song.rec >> i) & 1u);
         }
         break;
     case ED_TRACK_MIX: {                                   /* track [, level v14, mute] -> track, level, mute */
+        uint32_t k = a[0];
         track_t *t;
-        int16_t *lv;
-        if (na < 1u || a[0] >= NTRK)
+        if (k >= NTRK)
             return;
-        t = &trk[a[0]];
-        lv = &t->p[P_LEVEL];
+        t = &trk[k];
         if (na >= 4u) {
-            *lv = (int16_t)clamp(ed_rv(a + 1), 0, 127);
+            t->p[P_LEVEL] = (int16_t)clamp(ed_rv(a + 1), 0, 127);
             t->p[P_MUTE] = (int16_t)(a[3] ? 1 : 0);
-            ed_known(a[0], P_LEVEL);                       /* the editor's own change: no push */
-            ed_known(a[0], P_MUTE);
+            ed_known(k, P_LEVEL);                          /* the editor's own change: no push */
+            ed_known(k, P_MUTE);
             ui.force = 1;
         }
-        ed_b(a[0]);
-        ed_v(*lv);
+        ed_b(k);
+        ed_v(t->p[P_LEVEL]);
         ed_b(t->p[P_MUTE] != 0);
         break;
     }
-    case ED_TRACK_DUMP:                                    /* track -> track, engine, preset, P_COUNT x v14 */
-        if (na < 1u || a[0] >= NTRK)
+    case ED_TRACK_DUMP: {                                  /* track -> track, engine, preset, P_COUNT x v14 */
+        uint32_t k = a[0];
+        const track_t *t;
+        if (k >= NTRK)
             return;
-        ed_b(a[0]);
-        ed_b(ed_eng(&trk[a[0]]));
-        ed_b(trk[a[0]].preset);
+        t = &trk[k];
+        ed_b(k);
+        ed_b(ed_eng(t));
+        ed_b(t->preset);
         for (i = 0; i < P_COUNT; i++)
-            ed_v(motion_base_value(&trk[a[0]], i));
+            ed_v(motion_base_value(t, i));
         break;
+    }
     case ED_KIT_GET:                                       /* (Skiff W3) lane -> lane, wave, filter, snap, pitch mod, */
     case ED_KIT_PUT: {                                     /* drive, A's five, B's five (KIT_PUT: those set, then the same) */
-        dx_lane_t *L = &dx_kit[a[0] & 7u];
-        uint32_t i;
+        _Static_assert(sizeof(dx_lane_t) == 1u + 2u * DXP_N, "dx_lane_t layout");
+        uint32_t l = a[0] & 7u;
+        dx_lane_t *L = &dx_kit[l];
         if (cmd == ED_KIT_PUT) {
             L->mode = DX_MODE(a[1], a[2], a[3]) | (uint8_t)(a[4] << 5) | (a[5] ? DX_DRIVE : 0u);
-            for (i = 0; i < DXP_N; i++) {
-                L->a[i] = a[6 + i];
-                L->b[i] = a[6 + DXP_N + i];
-            }
+            memcpy((uint8_t *)L + 1, a + 6, 2u * DXP_N);
             ui.force = 1;
         }
-        ed_b(a[0] & 7u);
+        ed_b(l);
         ed_b(L->mode & 3u); ed_b((L->mode >> 2) & 3u); ed_b((L->mode >> 4) & 1u); ed_b((L->mode >> 5) & 3u);
         ed_b((L->mode & DX_DRIVE) != 0u);
-        for (i = 0; i < DXP_N; i++)
-            ed_b(L->a[i]);
-        for (i = 0; i < DXP_N; i++)
-            ed_b(L->b[i]);
+        ed_bs((const uint8_t *)L + 1, 2u * DXP_N);
         break;
     }
-    case ED_TRACK_STEP: {                                  /* track, index [, step] -> track, index, step (as STEP_GET) */
-        step_t *st;
-        if (na < 2u || a[0] >= NTRK || a[1] >= NSTEP)
+    case ED_TRACK_STEP:                                    /* track, index [, step] -> track, index, step (as STEP_GET) */
+        if (a[0] >= NTRK || a[1] >= NSTEP)
             return;
-        st = &trk[a[0]].step[a[1]];
-        if (na >= 10u)
-            ed_step_put(st, a + 2, na - 2u);
-        if (a[0] == song.sel)
-            ed_w.st[a[1]] = ed_step_sig(st);
-        ed_b(a[0]);
-        ed_b(a[1]);
-        ed_step_reply(st);
+        ed_step_cmd(a[0], a[1], na >= 10u ? a + 2 : 0, na - 2u, 1);
         break;
-    }
     case ED_TRACK_PARAM: {                                 /* track, id [, v14] -> track, id, v14 ((1.3) an id from
                                                             * 128 on: bit 6 of the track byte is its bit 7) */
+        uint32_t k = a[0] & 63u, id = a[1] | (a[0] & 64u) << 1;
         track_t *t;
-        uint32_t id = a[1] | (a[0] & 64u) << 1;
-        if (na < 2u || (a[0] & 63u) >= NTRK || id >= P_COUNT)
+        if (k >= NTRK || id >= P_COUNT)
             return;
-        t = &trk[a[0] & 63u];
+        t = &trk[k];
         d = ed_tdesc(t, id);
         if (na >= 4u) {
             if (d->max > d->min)                           /* as SET: clamped; a fixed value stays */
                 t->p[id] = (int16_t)enum_orig(d, clamp(ed_rv(a + 2), d->min, d->max));
             (void)motion_capture(t, id, t->p[id]);
-            ed_known(a[0] & 63u, id);
+            ed_known(k, id);
             ui.force = 1;
         }
         ed_b(a[0]);
@@ -1016,10 +1014,10 @@ static void ed_handle(const uint8_t *f, uint32_t n)   /* f: the bytes between F0
         break;
     }
     case ED_SONG:                                          /* (Skiff phase 5: no project-slot song) always empty: */
-        if (!na || a[0] > 3u) return;                      /* a set or PLAY refused (rc 1), STOP stops */
+        if (a[0] > 3u) return;                             /* a set or PLAY refused (rc 1), STOP stops */
         if (a[0] == 3u) transport_req = 2;
-        ed_b(a[0]); ed_b(a[0] == 1u || a[0] == 2u); ed_b(0);
-        ed_b(0); ed_b(0); ed_b(0);
+        ed_b(a[0]); ed_b(a[0] == 1u || a[0] == 2u);
+        for (i = 0; i < 4u; i++) ed_b(0);
         break;
     default:
         return;
@@ -1047,10 +1045,9 @@ static void ed_service(void)
         return;
     }
     {
-        static uint8_t f[64];
-        uint32_t k = n > sizeof f ? sizeof f : n, i;
-        for (i = 0; i < k; i++)
-            f[i] = p[i];
+        uint8_t f[64];
+        uint32_t k = n > sizeof f ? sizeof f : n;
+        memcpy(f, p, k);
         ota_frame_done();                                  /* free the frame buffer before replying */
         ed_handle(f, k);
     }

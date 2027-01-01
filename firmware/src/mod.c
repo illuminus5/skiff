@@ -66,27 +66,29 @@ static uint32_t mod_param(uint32_t d)
     return MD_ENGINE(d) ? P_E0 + d - MD_E1 : ID[d];
 }
 
-typedef struct {                 /* a track's, while mix_part renders it ((Skiff 1.3) one per track: two cores render at once,
+typedef struct {                 /* a track's, while mix_part renders it ((Skiff 1.3) one per core: two cores render at once,
                                   * fx.c mix_block; one core: one for all, as up to 1.2) */
     uint8_t on;                  /* a slot is active: track_render calls mod_voice */
     uint8_t env2;                /* (Skiff phase 9) a slot's source is ENV2: track_render ticks it (voice.c env2_tick) */
     uint8_t amp;                 /* an AMP slot: the voice gain applies */
     uint8_t nv, nk;              /* voice terms, per-block parameters held */
-    int32_t pit, cut, shp, gain; /* per voice, from the per-track sources (gain Q15) */
-    int32_t ldep;                /* (1.3) DEPTH: the track LFO's gain (Q15; 32767 = none, track_render leaves it alone) */
     uint8_t vsrc[NMSLOT], vdst[NMSLOT];
     int8_t vamt[NMSLOT];
     uint8_t kid[NMSLOT];         /* per-block: the parameter, its stored value */
-    int16_t keep[NMSLOT];
+    int8_t keep[NMSLOT];
+    int32_t pit, cut, shp, gain; /* per voice, from the per-track sources (gain Q15) */
+    int32_t ldep;                /* (1.3) DEPTH: the track LFO's gain (Q15; 32767 = none, track_render leaves it alone) */
 } modw_t;
 #if FELUCCA_CPU2
-static modw_t mod_w[NTRK];
-#define MOD(t) (mod_w[C1_PI(t)])
+static modw_t mod_w[2];
+static uint8_t mod_c1_mask;      /* core 0 writes before C1_RUN, clears after C1_WAIT: bit k = core 1 owns track k */
+#define MOD(t) (mod_w[(mod_c1_mask >> trk_index(t)) & 1u])
+#define MOD_W_CLEAR() memset(mod_w, 0, sizeof mod_w)
 #else
 static modw_t mod;
 #define MOD(t) mod
+#define MOD_W_CLEAR() memset(&mod, 0, sizeof mod)
 #endif
-#define MOD_W_CLEAR() memset(&MOD(&trk[0]), 0, C1_NP * sizeof(modw_t))   /* (the host tests: every track's) */
 
 static uint32_t mod_seed = 0x2545F491u;
 static int16_t mod_rand(void)    /* RAND of a note-on: xorshift32, bipolar */
@@ -131,6 +133,11 @@ static int32_t mod_tsrc(const track_t *t, uint32_t s, int32_t lfo)
     }
 }
 
+static __attribute__((noinline)) AUDIO_RAM int32_t mod_tsrc_ram(const track_t *t, uint32_t s, int32_t lfo)
+{
+    return mod_tsrc(t, s, lfo);
+}
+
 /* AMP: the gain (Q15, 0..32767) of source x (bipolar: as 0..1) at amount a */
 static AUDIO_RAM int32_t mod_gain(uint32_t s, int32_t x, int32_t a)
 {
@@ -139,7 +146,7 @@ static AUDIO_RAM int32_t mod_gain(uint32_t s, int32_t x, int32_t a)
 }
 
 /* a per-voice destination d by source value x, amount a */
-static void mod_voice_add(uint32_t s, uint32_t d, int32_t x, int32_t a, int32_t *pit, int32_t *cut, int32_t *shp,
+static __attribute__((noinline)) AUDIO_RAM void mod_voice_add(uint32_t s, uint32_t d, int32_t x, int32_t a, int32_t *pit, int32_t *cut, int32_t *shp,
                           int32_t *gain)
 {
     if (d == MD_PITCH)
@@ -198,27 +205,27 @@ static __attribute__((noinline)) AUDIO_RAM int mod_begin(track_t *t)
         int32_t a = p[P_M1AMT + 3u * k], x;
         if (!s || !d || !a || s >= MS_N || d >= MD_DEPTH)
             continue;
-        if (d <= MD_AMP) {                              /* per voice */
+        if (d <= MD_AMP && MS_VOICE(s)) {               /* per voice, per-voice source */
             mw->amp |= d == MD_AMP;
-            if (MS_VOICE(s)) {
-                mw->vsrc[mw->nv] = (uint8_t)s;
-                mw->vdst[mw->nv] = (uint8_t)d;
-                mw->vamt[mw->nv++] = (int8_t)a;
-            } else {
-                mod_voice_add(s == MS_LFO && p[P_LPOL] ? MS_ENV : s, d, mod_tsrc(t, s, lfo), a, &mw->pit, &mw->cut,
-                              &mw->shp, &mw->gain);   /* ((#16) a UNI LFO is one-sided, as ENV) */
-            }
+            mw->vsrc[mw->nv] = (uint8_t)s;
+            mw->vdst[mw->nv] = (uint8_t)d;
+            mw->vamt[mw->nv++] = (int8_t)a;
+            continue;
+        }
+        x = mod_tsrc_ram(t, s, lfo);
+        if (d <= MD_AMP) {                              /* per voice, per-track source */
+            mw->amp |= d == MD_AMP;
+            mod_voice_add(s == MS_LFO && p[P_LPOL] ? MS_ENV : s, d, x, a, &mw->pit, &mw->cut, &mw->shp, &mw->gain);
             continue;
         }
         {                                               /* per block: AMT 64 = the whole range */
             uint32_t id = mod_param(d);
             const param_desc_t *pd = id >= P_E0 ? &ENGINES[t->engine]->edit[id - P_E0] : &TP[id];
-            x = mod_tsrc(t, s, lfo);
             for (j = 0; j < mw->nk && mw->kid[j] != id; j++)
                 ;
             if (j == mw->nk) {
                 mw->kid[j] = (uint8_t)id;
-                mw->keep[j] = p[id];
+                mw->keep[j] = (int8_t)p[id];
                 off[j] = 0;
                 mw->nk++;
             }
@@ -265,7 +272,7 @@ static __attribute__((noinline)) AUDIO_RAM void mod_voice(track_t *t, voice_t *v
         m->pitch16 = clamp(m->pitch16 + pit, 0, 2047);
         m->inc = pitch_inc(m->pitch16);
         if (fine)
-            m->inc += (uint32_t)((int32_t)(m->inc >> 12) * fine);
+            m->inc += (m->inc >> 12) * (uint32_t)fine;
     }
     m->cutoff = clamp(m->cutoff + cut, -150 * 256, 150 * 256);
     m->shape = clamp(m->shape + shp, -62 * 256, 190 * 256);

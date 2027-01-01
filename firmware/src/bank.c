@@ -57,7 +57,16 @@ static struct {
     uint8_t div[BK_POOL];                          /* ((2.5, 2B) .. its DIV (N_DIV): a song's bars, song_at) */
     uint32_t gen;                                  /* any change (the page redraws) */
 } bk;
+#ifdef ST_BUF_SHARED
+_Static_assert(ST_PAYLOAD_MAX >= BK_LEN, "st_buf holds a pattern bank chunk");
+#define bk_buf st_buf
+#define bk_bufc st_bk_bufc
+#else
 static uint8_t bk_buf[BK_LEN] __attribute__((section(".pool")));   /* a chunk read, changed and written */
+static uint8_t bk_bufc;                            /* the chunk + 1 bk_buf holds whole (0: none, or changed; a backup's
+                                                    * LIST reads a chunk in, its GETs read on: bank_chunk) */
+#endif
+static __attribute__((noinline)) uint32_t trk_mod(uint32_t k) { return k % NTRK; }
 static uint8_t bk_rec[BK_REC] __attribute__((section(".pool")));   /* a track's pattern packed (pool_put) */
 /* (phase 5) keeping edits: a pattern changed while playing waits here for the next quiet stop (pat_flush_one), and every
  * read of it sees this copy first. PEND_N records, each its pool id (PAT_NONE: the slot free); a record all 0: the
@@ -71,8 +80,6 @@ static uint32_t trk_sig[NTRK] __attribute__((section(".pool")));
 static uint32_t q_sig[NTRK] __attribute__((section(".pool")));
 static uint32_t q_lsig[NTRK] __attribute__((section(".pool")));   /* ((2.0.3) track k's list as its next was staged */
 _Static_assert(BK_POOL == NPAT, "the pool is the bank's records");
-static uint8_t bk_bufc;                            /* the chunk + 1 bk_buf holds whole (0: none, or changed; a backup's
-                                                    * LIST reads a chunk in, its GETs read on: bank_chunk) */
 
 #if BOARD_SMK37
 /* (SMK-37 Pro) twenty sectors in a row in USRFLASH, after the user sample slot (fm1_flash_map.h FL_BANK); the first
@@ -141,7 +148,7 @@ static void bk_lens(uint32_t c)                    /* chunk c's patterns (in bk_
 }
 
 /* persist_boot (main.c): each chunk's newest copy whose payload checks (a torn or damaged one: the copy before) */
-static void bank_boot(void)
+static __attribute__((noinline)) void bank_boot(void)
 {
     bk_hdr_t h[BK_NSECT];
     uint8_t ok[BK_NSECT];
@@ -378,6 +385,13 @@ static int pat_flush_one(void)
     return 0;
 }
 /* pat_keep_rec; no slot free and the transport stopped: a chunk written first to make room */
+static __attribute__((noinline)) int pat_flush_all(void)
+{
+    while (pend_free() < PEND_N)
+        if (pat_flush_one())
+            return 2;
+    return 0;
+}
 static int pat_keep_now(uint32_t id, const uint8_t *r)
 {
     return pat_keep_rec(id, r) && (transport_busy() || pat_flush_one() || pat_keep_rec(id, r));
@@ -485,7 +499,7 @@ static uint32_t pool_div(uint32_t id)               /* ((2.5, 2B) pattern id's D
 static uint32_t ent_len48(uint32_t k, uint32_t e)
 {
     uint32_t f, l, j;
-    k %= NTRK;
+    k = trk_mod(k);
     for (f = 0; f < NENT && !ent_on(k, f); f++)
         ;
     for (l = NENT; l > f && !ent_on(k, l - 1u); l--)
@@ -537,7 +551,7 @@ static int ent_link(uint32_t k, uint32_t e)
 static int ent_block(uint32_t k, uint32_t e, uint32_t *b0, uint32_t *b1)
 {
     uint32_t a = e % NENT, z = a;
-    k %= NTRK;
+    k = trk_mod(k);
     while (a && ent_link(k, a - 1u))
         a--;
     while (ent_link(k, z))
@@ -581,8 +595,9 @@ static uint32_t copy_ids(uint32_t k, uint32_t e, uint8_t *ids)
 /* (2.0, #44) the entry track k is on: its pattern's, or a REST it rests on; NENT none */
 static uint32_t trk_ent(uint32_t k)
 {
-    uint32_t e = bank_cur(k), c = lists.cur[k % NTRK] % NENT;
-    return e < NENT || trk_pid[k % NTRK] || !ent_rest(k % NTRK, c) ? e : c;
+    k = trk_mod(k);
+    uint32_t e = bank_cur(k), c = lists.cur[k] % NENT;
+    return e < NENT || trk_pid[k] || !ent_rest(k, c) ? e : c;
 }
 /* .. NOTES, FEEL, START: the steps before track k's entry e in its chain (its parts' LENs: the track's own for e and a
  * REST) and (*all) the whole chain's, in u's (1: steps; 16: the grid's pages, a part's last one whole); in none, 0
@@ -590,7 +605,7 @@ static uint32_t trk_ent(uint32_t k)
 static uint32_t chain_off(uint32_t k, uint32_t e, uint32_t *all, uint32_t u)
 {
     uint32_t b0, b1, j, l, off = 0, n = 0, id;
-    k %= NTRK;
+    k = trk_mod(k);
     ent_block(k, e, &b0, &b1);
     for (j = b0; j <= b1; j++) {
         id = ent_pat(k, j);
@@ -617,8 +632,9 @@ static uint8_t chain_go[NTRK] __attribute__((section(".pool")));
  * chain, a REST next or the same pattern again, a swap not kept yet) */
 static uint32_t chain_next(uint32_t k, uint32_t *e2, step_t *u, uint32_t *un)
 {
-    uint32_t e = trk_ent(k), b0, b1, id, i;
-    k %= NTRK;
+    uint32_t e, b0, b1, id, i;
+    k = trk_mod(k);
+    e = trk_ent(k);
     if (e >= NENT || !ent_block(k, e, &b0, &b1) || trk[k].p[P_DIR] != DIR_FWD || launch_q[k].done)
         return PAT_NONE;
     *e2 = e < b1 ? e + 1u : b0;
@@ -643,11 +659,12 @@ static uint32_t tail_len(const step_t *u, uint32_t un, uint32_t p)
         ;
     return j;
 }
-static void tail_out(step_t *u, uint32_t un, uint32_t p)
+static uint32_t tail_out(step_t *u, uint32_t un, uint32_t p)
 {
     uint32_t j, n = tail_len(u, un, p);
     for (j = 0; j < n; j++)
         ed_del(&u[j], (uint32_t)note_at(&u[j], p));
+    return n;
 }
 /* the tails of cnt notes: o[i]'s out, p[i] tied on n[i] of the next part's first steps (CT_SAME: as many as o[i]'s);
  * last (the part's last step unfolded; 0 none): a tail of a pitch not sounding there goes too (a note deleted, moved,
@@ -659,12 +676,13 @@ static int chain_tails(uint32_t k, const step_t *last, uint32_t cnt, const uint8
     uint8_t l[4];
     uint32_t e2, un, id, i, j, ch = 0;
     int rc = 0;
-    launch_t *q = &launch_q[k % NTRK];
+    launch_t *q;
+    k = trk_mod(k);
+    q = &launch_q[k];
     if ((id = chain_next(k, &e2, u, &un)) == PAT_NONE)
         return 1;
     for (i = 0; i < cnt && i < 4u; i++) {
-        l[i] = (uint8_t)tail_len(u, un, o[i]);
-        tail_out(u, un, o[i]);
+        l[i] = (uint8_t)tail_out(u, un, o[i]);
         ch |= l[i];
     }
     for (i = 0; last && i < u[0].n;)               /* (a tail of a pitch not at the part's end) */
@@ -735,13 +753,13 @@ static uint32_t ms_put(motion_store_t *ms, const track_t *t, uint32_t step, uint
 static __attribute__((noinline)) void take_part(uint32_t k, uint32_t j, uint32_t pass, step_t *tmp, uint32_t *notes,
                                                 uint32_t *moves, uint32_t *full)
 {
-    track_t *t = &trk[k % NTRK];
-    launch_t *q = &launch_q[k % NTRK];
+    k = trk_mod(k);
+    track_t *t = &trk[k];
+    launch_t *q = &launch_q[k];
     uint32_t id = ent_pat(k, j), len, i, nn, mm = 0, tied = 0;
     int16_t v[5];
     int own;
     motion_store_t ms;
-    k %= NTRK;
     if (id == PAT_NONE || pat_decode(t, id, tmp, v, &ms))
         return;                                    /* (a REST: nothing) */
     len = v[0] > 0 && v[0] < (int16_t)NSTEP ? (uint32_t)v[0] : NSTEP;
@@ -761,7 +779,8 @@ static __attribute__((noinline)) void take_part(uint32_t k, uint32_t j, uint32_t
     undo.trk = (uint8_t)(k + 1u);
     undo.what = UNDO_PAT;
     undo.keep = 0;
-    memcpy(undo.p, t->p, sizeof undo.p);
+    for (i = 0; i < P_COUNT; i++)
+        undo.p[i] = (int8_t)t->p[i];
     undo.pid = (uint8_t)(id + 1u);
     if (!bk_pack_raw(bk_rec, k, tmp, v, &ms, (ms.on >> k) & 1u) || pat_decode(t, id, undo.step, v, &undo.motion_backup) ||
         pat_keep_rec(id, bk_rec)) {
@@ -769,7 +788,7 @@ static __attribute__((noinline)) void take_part(uint32_t k, uint32_t j, uint32_t
         return;
     }
     for (i = 0; i < 5u; i++)
-        undo.p[BK_TIME[i]] = v[i];
+        undo.p[BK_TIME[i]] = (int8_t)v[i];
     if (q->armed && q->slot == j && !q->done) {    /* (playing: the copy coming in next, the same) */
         fm1_irq_off();
         memcpy(q->step, tmp, sizeof q->step);
@@ -793,7 +812,7 @@ static void rec_motion_of(uint8_t *r, uint32_t id)  /* pattern id's stored autom
  * automation keeps its stored one: motion_lost). 0: a step no format holds */
 static int trk_rec(uint32_t k)
 {
-    k %= NTRK;
+    k = trk_mod(k);
     if (!bk_pack(bk_rec, &trk[k]))
         return 0;
     if (((motion_lost >> k) & 1u) && trk_pid[k])
@@ -820,7 +839,7 @@ static void trk_name(uint32_t k, uint32_t id)
 static int trk_keep(uint32_t k)
 {
     uint32_t h, id;
-    k %= NTRK;
+    k = trk_mod(k);
     if (!BK_ON)
         return 0;
     if (!trk_pid[k] && seq_is_empty(&trk[k]) && !motion_count(&trk[k]))
@@ -848,9 +867,8 @@ static int keep_all(void)
     for (k = 0; k < NTRK; k++)
         if (trk_keep(k))
             rc = 1;
-    while (pend_free() < PEND_N)
-        if (pat_flush_one())
-            return 2;
+    if (pat_flush_all())
+        return 2;
     return rc;
 }
 /* the autosave's round (stopped and quiet: project.c autosave_poll): every track kept, one chunk of the waiting
@@ -870,19 +888,29 @@ static int keep_poll(void)
  * (AUTOMATION FULL: the pattern keeps it, motion_lost) */
 static int pat_load(track_t *t, uint32_t id)
 {
+#ifdef ST_BUF_SHARED
+    _Static_assert(BK_REC <= sizeof st_scratch.pattern.record, "decoded steps follow the complete bank record");
+    step_t *st = st_scratch.pattern.steps;
+    motion_store_t *ms = &st_scratch.pattern.motion;
+#else
     static step_t st[NSTEP];
-    static motion_store_t ms;
+    static motion_store_t ms_buf;
+    motion_store_t *ms = &ms_buf;
+#endif
     uint32_t k = trk_index(t), i, full;
     int16_t v[5];
-    if (pat_decode(t, id, st, v, &ms))
+#ifdef ST_BUF_SHARED
+    st_buf_inval();
+#endif
+    if (pat_decode(t, id, st, v, ms))
         return 1;
     motion_restore(t);
     fm1_irq_off();                                 /* the audio ISR must not see half a pattern */
-    memcpy(t->step, st, sizeof st);
+    memcpy(t->step, st, sizeof t->step);
     for (i = 0; i < 5u; i++)
         t->p[BK_TIME[i]] = v[i];
     fm1_irq_on();
-    full = motion_replace_track(t, &ms) != 0;
+    full = motion_replace_track(t, ms) != 0;
     if (full)
         motion_clear(t);                           /* (what it had goes with it, as at a launch: none) */
     motion_lost = (uint8_t)((motion_lost & ~(1u << k)) | (full ? 1u << k : 0u));
@@ -897,35 +925,38 @@ static int pat_load(track_t *t, uint32_t id)
  * (none set, its user slot erased since, an engine the track may not play: the track's sound stays) ---- */
 static int esnd_make(uint32_t k, const uint8_t *b, esnd_t *s)
 {
-    uint32_t eng = b[0] - 1u, u = b[0] & 127u, pi;
+    int16_t p[P_COUNT];
+    uint32_t eng = b[0] - 1u, u = b[0] & 127u, pi, i;
     s->kit = s->fm6 = 0;
     if (b[0] & 128u) {
         if (u >= UP_SLOTS || !up_used(u) || !eng_allowed(k, up_engine(u)))
             return 0;
-        up_values(up_rec(u), s->p);
+        up_values(up_rec(u), p);
         s->eng = (uint8_t)up_engine(u);
         s->preset = 0;
         s->user = (uint8_t)(u + 1u);
         if (s->eng == ENGI_FM6) {                  /* (its own patch, SLOT as up_load shows it) */
-            upf_patch(u, s->p[P_E7], s->f6);
-            s->p[P_E7] = (int16_t)fm6_match(s->f6, s->p[P_E7]);
+            upf_patch(u, p[P_E7], s->f6);
+            p[P_E7] = (int16_t)fm6_match(s->f6, p[P_E7]);
             s->fm6 = 1;
         }
-        return 1;
+    } else {
+        if (!eng_ok(eng) || !ENGINES[eng]->npresets || !eng_allowed(k, eng))   /* (eng_ok: not DIGITAL's, retired) */
+            return 0;
+        pi = preset_orig(ENGINES[eng], b[1] % ENGINES[eng]->npresets);
+        preset_fill(p, ENGINES[eng], pi);
+        s->eng = (uint8_t)eng;
+        s->preset = (uint8_t)pi;
+        s->user = 0;
+        if (eng == ENGI_DRUMX)
+            s->kit = DRUMX_PKIT[pi % NELEM(DRUMX_PKIT)];
+        if (eng == ENGI_FM6 && p[P_E7] >= 0 && p[P_E7] < (int32_t)FM6_NFACTORY) {
+            fm6_unpack(FM6_FACTORY[p[P_E7]], s->f6);
+            s->fm6 = 1;
+        }
     }
-    if (!eng_ok(eng) || !ENGINES[eng]->npresets || !eng_allowed(k, eng))   /* (eng_ok: not DIGITAL's, retired) */
-        return 0;
-    pi = preset_orig(ENGINES[eng], b[1] % ENGINES[eng]->npresets);
-    preset_fill(s->p, ENGINES[eng], pi);
-    s->eng = (uint8_t)eng;
-    s->preset = (uint8_t)pi;
-    s->user = 0;
-    if (eng == ENGI_DRUMX)
-        s->kit = DRUMX_PKIT[pi % NELEM(DRUMX_PKIT)];
-    if (eng == ENGI_FM6 && s->p[P_E7] >= 0 && s->p[P_E7] < (int32_t)FM6_NFACTORY) {
-        fm6_unpack(FM6_FACTORY[s->p[P_E7]], s->f6);
-        s->fm6 = 1;
-    }
+    for (i = 0; i < P_COUNT; i++)
+        s->p[i] = (int8_t)p[i];
     return 1;
 }
 /* .. (the user's pick 2A) the track's sound as an entry's (b): its user sound or factory preset, as it was loaded (its
@@ -933,9 +964,12 @@ static int esnd_make(uint32_t k, const uint8_t *b, esnd_t *s)
  * sound; an FM6 patch of its own, a sample set of the user's: the same) */
 static int snd_of(uint32_t k, uint8_t *b)
 {
-    esnd_t s;                                      /* (the main loop's stack: 448 B, once) */
-    const track_t *t = &trk[k % NTRK];
-    uint32_t i, u = user_of(t);
+    esnd_t s;
+    const track_t *t;
+    uint32_t i, u;
+    k = trk_mod(k);
+    t = &trk[k];
+    u = user_of(t);
     b[0] = (uint8_t)(u < UP_SLOTS ? 0x80u | u : t->eng_req + 1u);
     b[1] = (uint8_t)(u < UP_SLOTS ? 0u : t->preset);
     if (!esnd_make(k, b, &s))
@@ -943,20 +977,22 @@ static int snd_of(uint32_t k, uint8_t *b)
     for (i = 0; i < P_COUNT; i++)
         if (!param_kept(i) && motion_base_value(t, i) != s.p[i])
             return 0;
-    if (s.fm6 && memcmp(fm6_patch[k % NTRK], s.f6, FP_SIZE))
+    if (s.fm6 && memcmp(fm6_patch[k], s.f6, FP_SIZE))
         return 0;
     return !s.kit || !memcmp(dx_kit, DX_KITS[s.kit - 1u], sizeof dx_kit);
 }
 /* .. stopped: track k onto entry e brings its sound now. No undo step (the song's, as the pattern) */
 static void esnd_go(uint32_t k, uint32_t e)
 {
-    track_t *t = &trk[k % NTRK];
-    if (!esnd_make(k, lists.snd[k % NTRK][e % NENT], &esnd[k % NTRK]))
+    track_t *t;
+    k = trk_mod(k);
+    t = &trk[k];
+    if (!esnd_make(k, lists.snd[k][e % NENT], &esnd[k]))
         return;
     mom_back(t);
     motion_restore(t);
     fm1_irq_off();
-    esnd_put(t, &esnd[k % NTRK]);
+    esnd_put(t, &esnd[k]);
     fm1_irq_on();
     motion_rebase(t);
     if (t == TSEL)
@@ -967,8 +1003,9 @@ static void esnd_go(uint32_t k, uint32_t e)
  * an empty entry, 2 without its automation, 4 PATTERNS FULL (nowhere to keep what the track had) */
 static int ent_go(uint32_t k, uint32_t e)
 {
-    uint32_t id = ent_pat(k, e);
-    k %= NTRK;
+    uint32_t id;
+    k = trk_mod(k);
+    id = ent_pat(k, e);
     if (!ent_on(k, e))
         return 1;
     if (trk_keep(k))
@@ -989,7 +1026,7 @@ static int ent_go(uint32_t k, uint32_t e)
 static uint32_t bank_cur(uint32_t k)
 {
     uint32_t e;
-    k %= NTRK;
+    k = trk_mod(k);
     e = lists.cur[k] % NENT;
     return lists.ent[k][e][0] && lists.ent[k][e][0] == trk_pid[k] ? e : BK_NONE;
 }
@@ -1006,10 +1043,10 @@ static uint32_t pat_refs(uint32_t id, uint32_t k, uint32_t e)
  * on it then); erase: the entry emptied, its pattern erased when nothing else names it; the track on that entry
  * emptied too (its steps and automation: else the next keep would make them a pattern there again). 0 done, 2 not
  * (the transport runs, a flash error), 3 no flash, 4 PATTERNS FULL */
-static int bank_put(uint32_t k, uint32_t e, int erase)
+static __attribute__((noinline)) int bank_put(uint32_t k, uint32_t e, int erase)
 {
     uint32_t id, j;
-    k %= NTRK;
+    k = trk_mod(k);
     e %= NENT;
     if (!BK_ON)
         return 3;
@@ -1047,9 +1084,8 @@ static int bank_put(uint32_t k, uint32_t e, int erase)
         trk_pid[k] = (uint8_t)(id + 1u);
         trk_sig[k] = proj_hash(bk_rec, BK_REC);
     }
-    while (pend_free() < PEND_N)
-        if (pat_flush_one())
-            return 2;
+    if (pat_flush_all())
+        return 2;
     bk.gen++;
     return 0;
 }
@@ -1102,23 +1138,27 @@ static void bank_poll_trk(uint32_t k)
     }
     if (q->done == 2u && transport_busy())
         return;
-    if (!q->same && (trk_pid[k] || !q_empty(q)) &&     /* ((2.0.3, #71) the same pattern: nothing went out) */
-        bk_pack_raw(bk_rec, k, q->step, q->time, &q->motion, (q->motion.on >> k) & 1u)) {
-        id = trk_pid[k] ? trk_pid[k] - 1u : pool_alloc();   /* (a new pattern went out: the first free id) */
-        if (trk_pid[k] && ((motion_lost >> k) & 1u))
-            rec_motion_of(bk_rec, id);
-        if (trk_pid[k] && proj_hash(bk_rec, BK_REC) == trk_sig[k])
-            ;                                      /* (unchanged since it came in) */
-        else if (id == NPAT || (rc = pat_keep_now(id, bk_rec)) != 0) {
-            if (rc && transport_busy()) {
-                if (q->done == 1u)
-                    ui_way("PATTERNS FULL", "STOP TO SAVE");
-                q->done = 2;
-                return;
-            }
-            ui_way("PATTERNS FULL", WAY_PATTERNS);   /* (no id for it; stopped, a flash error) */
-        } else if (!trk_pid[k])
-            trk_name(k, id);
+    if (!q->same && (trk_pid[k] || !q_empty(q))) {   /* ((2.0.3, #71) the same pattern: nothing went out) */
+        int16_t tv[5];
+        for (uint32_t i = 0; i < 5u; i++)
+            tv[i] = q->time[i];
+        if (bk_pack_raw(bk_rec, k, q->step, tv, &q->motion, (q->motion.on >> k) & 1u)) {
+            id = trk_pid[k] ? trk_pid[k] - 1u : pool_alloc();   /* (a new pattern went out: the first free id) */
+            if (trk_pid[k] && ((motion_lost >> k) & 1u))
+                rec_motion_of(bk_rec, id);
+            if (trk_pid[k] && proj_hash(bk_rec, BK_REC) == trk_sig[k])
+                ;                                      /* (unchanged since it came in) */
+            else if (id == NPAT || (rc = pat_keep_now(id, bk_rec)) != 0) {
+                if (rc && transport_busy()) {
+                    if (q->done == 1u)
+                        ui_way("PATTERNS FULL", "STOP TO SAVE");
+                    q->done = 2;
+                    return;
+                }
+                ui_way("PATTERNS FULL", WAY_PATTERNS);   /* (no id for it; stopped, a flash error) */
+            } else if (!trk_pid[k])
+                trk_name(k, id);
+        }
     }
     q->done = 0;
     {   /* ((2.0, #44) a chain's own next from one of its parts: its passes go on (its first after its last: one more);
@@ -1170,6 +1210,7 @@ static int stage_entry(uint32_t k, uint32_t e, uint32_t m, uint32_t adv, uint32_
 {
     track_t *t = &trk[k];
     launch_t *q = &launch_q[k];
+    int16_t tv[5];
     uint32_t id = ent_pat(k, e), full = 0, i, same;
     if (q->done || (!trk_pid[k] && !seq_is_empty(t) && pool_alloc() == NPAT))
         return 4;
@@ -1178,11 +1219,13 @@ static int stage_entry(uint32_t k, uint32_t e, uint32_t m, uint32_t adv, uint32_
         for (i = 0; i < NSTEP; i++)
             step_clear(&q->step[i]);
         for (i = 0; i < 5u; i++)                   /* ((2.0.2) GATE the default, as ent_go's) */
-            q->time[i] = BK_TIME[i] == P_SGATE ? TP[P_SGATE].def : motion_base_value(t, BK_TIME[i]);
+            tv[i] = BK_TIME[i] == P_SGATE ? TP[P_SGATE].def : motion_base_value(t, BK_TIME[i]);
         memset(&q->motion, 0, sizeof q->motion);
         id = PAT_NONE;
-    } else if (id == PAT_NONE || pat_decode(t, id, q->step, q->time, &q->motion))
+    } else if (id == PAT_NONE || pat_decode(t, id, q->step, tv, &q->motion))
         return 1;
+    for (i = 0; i < 5u; i++)
+        q->time[i] = (int8_t)tv[i];
     same = id != PAT_NONE && id == trk_pat(k);     /* ((2.0.3, #71) the pattern the track is on: it goes on as the
                                                     * track has it, edits made before or after this copy (launch_swap) */
     if (!same && motion.count - motion_count(t) + q->motion.count > MOTION_MAX) {
@@ -1190,7 +1233,7 @@ static int stage_entry(uint32_t k, uint32_t e, uint32_t m, uint32_t adv, uint32_
         full = 1;
     }
     q_sig[k] = 0;                                  /* (the track's sig once it is in: as trk_keep packs it then) */
-    if (bk_pack_raw(bk_rec, k, q->step, q->time, &q->motion, (q->motion.on >> k) & 1u)) {
+    if (bk_pack_raw(bk_rec, k, q->step, tv, &q->motion, (q->motion.on >> k) & 1u)) {
         if (full)
             rec_motion_of(bk_rec, id);
         q_sig[k] = proj_hash(bk_rec, BK_REC);
@@ -1238,7 +1281,7 @@ static int bank_switch(uint32_t k, uint32_t e)
 {
     launch_t *q;
     uint32_t b0, b1;
-    k %= NTRK;
+    k = trk_mod(k);
     e %= NENT;
     q = &launch_q[k];
     if (!ent_on(k, e))
@@ -1289,8 +1332,6 @@ static void song_poll(void)
                 song_end &= (uint8_t)~(1u << k);
             bk.gen++;
         }
-        blk = ent_block(k, cur = lists.cur[k] % NENT, &b0, &b1);
-        wait = chain_go[k] && (!blk || cur == b1);  /* ((2.0, #44) a LOOP launch waiting for the chain's end: here */
         if (song.playing && !sp_was) {             /* (PLAY: a chain on pass 1, none whole yet; kept stopped: TAKE) */
             chain_pl[k] = 0;
             chain_p0[k] = 1;
@@ -1299,7 +1340,10 @@ static void song_poll(void)
             if (chain_go[k])
                 (void)ent_go(k, chain_go[k] - 1u);
             chain_go[k] = chain_rep[k] = 0;
-        } else if (wait && !q->done) {             /* (on the chain's last part: it comes in at its end, not the
+        }
+        blk = ent_block(k, cur = lists.cur[k] % NENT, &b0, &b1);
+        wait = chain_go[k] && (!blk || cur == b1);  /* ((2.0, #44) a LOOP launch waiting for the chain's end: here */
+        if (song.playing && wait && !q->done) {    /* (on the chain's last part: it comes in at its end, not the
                                                     * chain's first) */
             q->armed = 0;
             RING_PUBLISH();
@@ -1333,22 +1377,25 @@ static void song_poll(void)
             continue;
         for (last = NENT - 1u; !ent_on(k, last); last--)
             ;
-        if (blk && (cur < b1 || chain_rep[k] + 1u < ent_reps(k, b1))) {   /* ((2.0, #44) a chain: its next part; after
-                                                                          * its last, its first again: its last's REPS
-                                                                          * repeat it */
-            (void)stage_entry(k, cur < b1 ? cur + 1u : b0, LAUNCH_LOOP, 1u, 1u);
-            continue;
-        }
-        rp = blk ? 1u : ent_reps(k, cur);          /* (the passes before what comes after it: a chain's last, one) */
-        if (lists.song == SONG_ONCE && cur >= last) {   /* (its end: a rest after its last REPS) */
-            if (stage_entry(k, cur > last || last + 1u == NENT ? cur : last + 1u, LAUNCH_LOOP, 2u,
-                            cur > last ? 1u : rp) != 4)   /* (4: no room yet, as below) */
+        {
+            uint32_t adv = 1u;
+            if (blk && (cur < b1 || chain_rep[k] + 1u < ent_reps(k, b1))) {
+                e = cur < b1 ? cur + 1u : b0;
+                rp = 1u;
+            } else {
+                rp = blk ? 1u : ent_reps(k, cur);
+                if (lists.song == SONG_ONCE && cur >= last) {
+                    adv = 2u;
+                    e = cur > last || last + 1u == NENT ? cur : last + 1u;
+                    if (cur > last) rp = 1u;
+                } else {
+                    e = cur >= first && cur < last ? cur + 1u : first;
+                    if (e == cur) continue;
+                }
+            }
+            if (stage_entry(k, e, LAUNCH_LOOP, adv, rp) != 4 && adv == 2u)
                 song_end |= (uint8_t)(1u << k);
-            continue;
         }
-        e = cur >= first && cur < last ? cur + 1u : first;   /* (the entries between: a pattern or a rest) */
-        if (e != cur)
-            (void)stage_entry(k, e, LAUNCH_LOOP, 1u, rp);
     }
     sp_was = song.playing;
     if (lists.song == SONG_ONCE && song.playing && live && ended == live)
@@ -1403,7 +1450,7 @@ static void chain_top(void)
  * before (its last before its first), c the same place counted on into it; else c as it was */
 static int32_t chain_cursor(int32_t c)
 {
-    uint32_t k = song.sel % NTRK, e = trk_ent(k), b0, b1;
+    uint32_t k = trk_mod(song.sel), e = trk_ent(k), b0, b1;
     int32_t len = trk[k].p[P_SLEN];
     if (song.playing || seq_counting() || e >= NENT || !ent_block(k, e, &b0, &b1))
         return c;
@@ -1414,17 +1461,22 @@ static int32_t chain_cursor(int32_t c)
 /* the entry staged for track k ((2.0, #44) a launch waiting for a chain's end first); BK_NONE: none */
 static uint32_t bank_next(uint32_t k)
 {
-    k %= NTRK;
+    k = trk_mod(k);
     return chain_go[k] ? chain_go[k] - 1u : launch_q[k].armed ? launch_q[k].slot : BK_NONE;
 }
 /* .. one of the user's: a launch, not a song's or a chain's own next */
-static int user_staged(uint32_t k) { return chain_go[k % NTRK] || (launch_q[k % NTRK].armed && !launch_q[k % NTRK].adv); }
+static int user_staged(uint32_t k)
+{
+    k = trk_mod(k);
+    return chain_go[k] || (launch_q[k].armed && !launch_q[k].adv);
+}
 /* track k's staged pattern not to come in after all ((2.0) a song's or a chain's own next stays: song_poll would stage
  * it again): 1 there was one */
 static int bank_cancel(uint32_t k)
 {
-    int was = user_staged(k);
-    k %= NTRK;
+    int was;
+    k = trk_mod(k);
+    was = user_staged(k);
     if (!launch_q[k].adv)
         launch_q[k].armed = 0;
     chain_go[k] = 0;
@@ -1451,7 +1503,7 @@ static int stage_cancel(void)
 static void mute_to(uint32_t k, uint32_t m)
 {
     uint32_t l = launch_mode();
-    k %= NTRK;
+    k = trk_mod(k);
     mute_arm[k] = 0;
     bk.gen++;
     if (!song.playing) {
@@ -1469,8 +1521,9 @@ static void mute_to(uint32_t k, uint32_t m)
  * lands takes it back. What happened, said (at once: nothing, as the GLO layer) */
 static void mute_switch(uint32_t k)
 {
-    char b[24] = {'T', (char)('1' + k % NTRK), ' ', 0};
-    k %= NTRK;
+    char b[24];
+    k = trk_mod(k);
+    b[0] = 'T'; b[1] = (char)('1' + k); b[2] = ' '; b[3] = 0;
     if (mute_arm[k]) {
         str_cpy(b + 3, mute_arm[k] == 2u ? "MUTE" : "UNMUTE", sizeof b - 3u);
         mute_arm[k] = 0;
@@ -1521,7 +1574,7 @@ static uint32_t scene_trk(uint32_t s, uint32_t k)
 /* track k's entry in scene s: 0..15; BK_NONE: none (or a code no firmware wrote) */
 static uint32_t scene_slot(uint32_t s, uint32_t k)
 {
-    uint32_t c = scene_trk(s, k % NTRK) & 31u;
+    uint32_t c = scene_trk(s, trk_mod(k)) & 31u;
     return c && c <= BK_SLOTS ? c - 1u : BK_NONE;
 }
 static uint32_t scene_now(void) { return scene_last; }
@@ -1578,7 +1631,8 @@ static int scene_recall(uint32_t s)
 /* scene s stored, said ((Skiff W3) the dialog's OCT+, the editor's PERFORM too) */
 static void scene_saved(uint32_t s)
 {
-    char b[24] = "SCENE ";
+    char b[24];
+    str_cpy(b, "SCENE ", sizeof b);
     fmt_int(b + 6, (int32_t)(s % SCENES) + 1);
     scene_store(s);
     ui_say(b, " SAVED");
@@ -1586,8 +1640,9 @@ static void scene_saved(uint32_t s)
 /* scene s recalled, said: scene_recall's rc ((Skiff W3) the editor's PERFORM too) */
 static int scene_go(uint32_t s)
 {
-    char b[24] = "SCENE ";
+    char b[24];
     int staged = song.playing, rc;
+    str_cpy(b, "SCENE ", sizeof b);
     fmt_int(b + 6, (int32_t)(s % SCENES) + 1);
     rc = scene_recall(s);
     if (rc == 1)
@@ -1625,8 +1680,14 @@ static int stage_pending(void)
 static int entry_go(uint32_t k, uint32_t e)
 {
     uint32_t b0, b1;
-    char b[8] = {'T', (char)('1' + k % NTRK), ' ', (char)('A' + (ent_block(k, e, &b0, &b1) ? b0 : e % NENT)), 0};
-    int staged = song.playing, rc = bank_switch(k, e);   /* ((2.0, #44) a chain: its first part's, said) */
+    char b[8];
+    int staged, rc;
+    k = trk_mod(k);
+    b[0] = 'T'; b[1] = (char)('1' + k); b[2] = ' ';
+    b[3] = (char)('A' + (ent_block(k, e, &b0, &b1) ? b0 : e % NENT));
+    b[4] = 0;
+    staged = song.playing;
+    rc = bank_switch(k, e);                              /* ((2.0, #44) a chain: its first part's, said) */
     if (rc == 1) {
         ui_say(b, " EMPTY");
         return rc;
@@ -1642,7 +1703,7 @@ static int entry_go(uint32_t k, uint32_t e)
     str_cpy(ui.msg2, staged && rc == 2 ? "AUTOMATION FULL" : "", sizeof ui.msg2);
     return rc;
 }
-static void entry_ui(uint32_t e) { (void)entry_go(song.sel % NTRK, e); }
+static void entry_ui(uint32_t e) { (void)entry_go(trk_mod(song.sel), e); }
 /* (phase 5) SAVE > PATTERNS, the pool view: how many use pattern id: the entries naming it (the lists, the saved
  * projects), and a track on it that no entry of its names (0: it can be cleared) */
 static uint32_t pool_refs(uint32_t id)
@@ -1658,18 +1719,23 @@ static uint32_t pool_refs(uint32_t id)
 /* the waiting copies written, stopped (a clear's, (2.0) an empty's): 0, else said (rc 4: the keep found no room) */
 static int pool_flush_said(int rc)
 {
-    while (!rc && pend_free() < PEND_N)
-        if (pat_flush_one())
-            rc = 2;
+    if (!rc && pat_flush_all())
+        rc = 2;
     bk.gen++;
     ui.force = 1;
     if (rc)
         ui_way(rc == 4 ? "PATTERNS FULL" : "CLEAR FAILED", rc == 4 ? WAY_PATTERNS : "");
     return rc;
 }
-static void pool_clear(uint32_t id)
+static void pool_say_id(const char *pfx, uint32_t id)
 {
     char b[16];
+    str_cpy(b, pfx, sizeof b);
+    pat_num(b + str_len(b), id);
+    ui_message(b);
+}
+static void pool_clear(uint32_t id)
+{
     id %= BK_POOL;
     if (!BK_ON) {
         ui_message("STORAGE ERROR");
@@ -1682,9 +1748,7 @@ static void pool_clear(uint32_t id)
     memset(bk_rec, 0, BK_REC);
     if (pool_flush_said(pat_keep_now(id, bk_rec) ? 4 : 0))
         return;
-    str_cpy(b, "CLEARED ", sizeof b);
-    pat_num(b + 8, id);
-    ui_message(b);
+    pool_say_id("CLEARED ", id);
 }
 /* (2.0, #46) SAVE > PATTERNS' ACTION: the patterns nothing uses (CLEAR UNUSED's count) */
 static uint32_t pool_unused(void)
@@ -1698,17 +1762,13 @@ static uint32_t pool_unused(void)
  * kept, or track t's (NEW) */
 static void rec_empty(uint8_t *r, const track_t *t)
 {
-    step_t e;
     uint32_t i;
     for (i = 0; t && i < 5u; i++)                  /* ((2.0.2) GATE the default, 1 STEP: the track's can be a 1.x
                                                     * pattern's 50 %) */
         r[2u + i] = (uint8_t)((BK_TIME[i] == P_SGATE ? TP[P_SGATE].def : motion_base_value(t, BK_TIME[i])) + 64);
-    memset(&e, 0, sizeof e);
-    step_clear(&e);
-    (void)step_put9(r + BK_STEPS, &e);
-    for (i = 1; i < NSTEP; i++)
-        memcpy(r + BK_STEPS + i * 9u, r + BK_STEPS, 9u);
-    memset(r + BK_NUDGE, 0, BK_REC - BK_NUDGE);
+    memset(r + BK_STEPS, 0, BK_REC - BK_STEPS);
+    for (i = 0; i < NSTEP; i++)
+        r[BK_STEPS + i * 9u + 4u] = ST_REST << 3;
     r[0] = BK_VER;
     r[1] = PROJ_NP;
     r[7] = 0;
@@ -1717,7 +1777,6 @@ static void rec_empty(uint8_t *r, const track_t *t)
  * DIR and every entry naming it kept; a track on it now empties too (its steps are what is kept of it). Said */
 static void pool_empty(uint32_t id)
 {
-    char b[16];
     uint32_t k;
     id %= BK_POOL;
     if (!BK_ON || transport_busy() || pat_read(id, bk_rec)) {
@@ -1732,9 +1791,7 @@ static void pool_empty(uint32_t id)
         }
     if (pool_flush_said(pat_keep_now(id, bk_rec) ? 4 : 0))
         return;
-    str_cpy(b, "EMPTIED ", sizeof b);
-    pat_num(b + 8, id);
-    ui_message(b);
+    pool_say_id("EMPTIED ", id);
 }
 /* .. CLEAR UNUSED (its dialog's OCT+, stopped): every pattern nothing uses, cleared. Said: how many */
 static void pool_clear_unused(void)
@@ -1758,7 +1815,7 @@ static void pool_clear_unused(void)
         return;
     str_cpy(b, "CLEARED ", sizeof b);
     fmt_int(b + 8, (int32_t)n);
-    str_cpy(b + str_len(b), n == 1u ? " PATTERN" : " PATTERNS", sizeof b - str_len(b));
+    str_cat(b, n == 1u ? " PATTERN" : " PATTERNS", sizeof b);
     ui_message(b);
 }
 static uint32_t bank_gen(void) { return bk.gen; }
@@ -1768,7 +1825,7 @@ static uint32_t bank_gen(void) { return bk.gen; }
 static void song_tag(char *b, uint32_t k, uint32_t e)
 {
     b[0] = 'T';
-    b[1] = (char)('1' + k % NTRK);
+    b[1] = (char)('1' + trk_mod(k));
     b[2] = ' ';
     b[3] = (char)('A' + e % NENT);
     b[4] = 0;
@@ -1866,9 +1923,9 @@ static int song_put(uint32_t k, uint32_t e, uint32_t p)
  * SOUND"); 1 refused (a sound on an empty entry, or one it can't carry: esnd_make's none, a preset past the engine's) */
 static int song_snd_put(uint32_t k, uint32_t e, const uint8_t *b)
 {
-    esnd_t s;                                      /* (the main loop's stack: 448 B, once) */
+    esnd_t s;
     char m[28], n[16];
-    k %= NTRK;
+    k = trk_mod(k);
     e %= NENT;
     if (b[0] && (!ent_on(k, e) || (!(b[0] & 128u) && b[1] >= ENGINES[(b[0] - 1u) % NENGINES]->npresets) ||
                  !esnd_make(k, b, &s)))
@@ -1907,12 +1964,12 @@ static void song_oct(void)
     else if (p >= SPICK_SOUND)
         (void)song_snd(song.sel, sg.entry, p == SPICK_SOUND);
     else
-        (void)song_put(song.sel % NTRK, sg.entry % NENT, p);
+        (void)song_put(trk_mod(song.sel), sg.entry % NENT, p);
 }
 /* OCT-: the pick dropped; none, what is staged for the track (a song's: no) */
 static void song_back(void)
 {
-    uint32_t k = song.sel % NTRK;
+    uint32_t k = trk_mod(song.sel);
     if (song_pick()) {
         sg.pick = 0;
         ui_message("CANCELLED");
@@ -1924,7 +1981,7 @@ static void song_back(void)
  * goes with it (the dialog: it can't be undone) */
 static uint32_t song_clear_text(uint32_t e, char l[3][32], int *gone)
 {
-    uint32_t k = song.sel % NTRK, id = ent_pat(k, e), t, j, m = 0, n = 0, w[2] = {0, 0};
+    uint32_t k = trk_mod(song.sel), id = ent_pat(k, e), t, j, m = 0, n = 0, w[2] = {0, 0};
     char c[4];
     e %= NENT;
     pat_num(c, id);
@@ -1935,34 +1992,32 @@ static uint32_t song_clear_text(uint32_t e, char l[3][32], int *gone)
     *gone = id != PAT_NONE && !pat_refs(id, k, e);
     if (*gone) {
         str_cpy(l[n], "erases pattern ", 32);
-        str_cpy(l[n] + 15, c, 17);
-        str_cpy(l[n++] + 17, " too", 15);
+        str_cat(l[n], c, 32);
+        str_cat(l[n++], " too", 32);
     } else {
         str_cpy(l[n], "pattern ", 32);
-        str_cpy(l[n] + 8, c, 24);
-        str_cpy(l[n++] + 10, " stays:", 22);
+        str_cat(l[n], c, 32);
+        str_cat(l[n++], " stays:", 32);
         if (!m) {
             str_cpy(l[n++], "a saved project uses it", 32);
         } else if (m > 2u) {
             fmt_int(l[n], (int32_t)m);
-            str_cpy(l[n] + str_len(l[n]), " entries use it", 32 - str_len(l[n]));
-            n++;
+            str_cat(l[n++], " entries use it", 32);
         } else {                                   /* "entry D uses it", "entries D and T1 A use it" */
-            char *p = l[n];
+            char *p = l[n++];
             str_cpy(p, m == 1u ? "entry " : "entries ", 32);
             for (j = 0; j < m; j++) {
                 if (j)
-                    str_cpy(p + str_len(p), " and ", 32 - str_len(p));
+                    str_cat(p, " and ", 32);
                 if (w[j] / 16u != k) {
                     char tt[4] = {'T', (char)('1' + w[j] / 16u), ' ', 0};
-                    str_cpy(p + str_len(p), tt, 32 - str_len(p));
+                    str_cat(p, tt, 32);
                 }
                 c[0] = (char)('A' + w[j] % 16u);
                 c[1] = 0;
-                str_cpy(p + str_len(p), c, 32 - str_len(p));
+                str_cat(p, c, 32);
             }
-            str_cpy(p + str_len(p), m == 1u ? " uses it" : " use it", 32 - str_len(p));
-            n++;
+            str_cat(p, m == 1u ? " uses it" : " use it", 32);
         }
     }
     if (trk_pid[k] == id + 1u && lists.cur[k] == e) {   /* (the user's choice: say the track empties) */
@@ -1993,14 +2048,14 @@ static int song_clear_at(uint32_t k, uint32_t e)
     ui.force = 1;
     return rc;
 }
-static void song_clear(uint32_t e) { (void)song_clear_at(song.sel % NTRK, e); }
+static void song_clear(uint32_t e) { (void)song_clear_at(trk_mod(song.sel), e); }
 /* (2.5) SHIFT + PLAY on SONG: the song from the selected track's entry, playing or stopped. Its start in the song
  * (ent_at48) puts each track with a list on the entry its list is on then, its passes made and the step part-way
  * (seq.c seq_locate_at), a track without one that far into its pattern (as an SPP). ponytail: a list shorter than
  * that loops (SONG ONCE's end too); a chain's REPS count per part, as the song's bars (ent_at48) */
 static void song_from(void)
 {
-    uint32_t k = song.sel % NTRK, e = sg.entry % NENT, at = ent_at48(k, e), j, f, s, n, tot;
+    uint32_t k = trk_mod(song.sel), e = sg.entry % NENT, at = ent_at48(k, e), j, f, s, n, tot;
     char b[8];
     song_tag(b, k, e);
     if (!ent_on(k, e)) {
@@ -2054,7 +2109,7 @@ static const uint8_t *bank_chunk(uint32_t c, uint32_t *len)
     return bk_buf;
 }
 /* a chunk from a backup (len 0: all empty): each pattern empty or as some firmware with this record wrote it */
-static int bank_chunk_ok(const uint8_t *b, uint32_t len)
+static __attribute__((noinline)) int bank_chunk_ok(const uint8_t *b, uint32_t len)
 {
     uint32_t r, i;
     step_t s;
@@ -2075,7 +2130,7 @@ static int bank_chunk_ok(const uint8_t *b, uint32_t len)
     return 1;
 }
 /* a backup's chunk c into the bank (len 0: its patterns emptied): 0 done (or nothing to do), 1 not written */
-static int bank_restore(uint32_t c, const uint8_t *b, uint32_t len)
+static __attribute__((noinline)) int bank_restore(uint32_t c, const uint8_t *b, uint32_t len)
 {
     uint32_t k;
     c %= BK_CHUNKS;
@@ -2150,9 +2205,8 @@ static int proj_migrate(int allowed)
                 break;                             /* (the pool full) */
             p->ent[k][0][0] = (uint8_t)(id + 1u);
         }
-        while (pend_free() < PEND_N)
-            if (pat_flush_one())
-                return wrote;                      /* (a flash error: the rest another time) */
+        if (pat_flush_all())
+            return wrote;                          /* (a flash error: the rest another time) */
         if (k < NTRK || !proj_pack2(&proj_wire, p, PROJ_SKF) || st_save(obj, &proj_wire, PROJ_SKF->size))
             continue;                              /* (this one as it is) */
         if (o < 4u)

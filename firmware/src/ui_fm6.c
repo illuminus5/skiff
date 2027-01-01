@@ -250,7 +250,6 @@ static uint32_t fm_sig(void)
 
 /* ------------------------------------------------------------------ the panel: the note as the engine plays it --- */
 #define FM_X0 10                                        /* the graph: x 10 .. 229, y 26 .. 119 (the canvas's) */
-#define FM_XW 220
 #define FM_HW 160                                       /* the held note's columns; the release the rest */
 #define FM_GY 26
 #define FM_GH 94
@@ -259,20 +258,8 @@ static uint32_t fm_sig(void)
 #define FM_SPAN (10 << 16)                              /* the 60 dB drawn, */
 #define FM_HEAT (10 << 16)                              /* a modulator's 60 dB of heat */
 #define FM_TAU 7056u                                    /* the log time axis' knee: 20 ms in 1/256 blocks */
-#define FM_NBP 12                                       /* an envelope's breakpoints at most: start, stages, key up, end */
+#define FM_LOG2_TAU 838307                              /* exact fm_log2(FM_TAU) */
 #define FM_GUIDE (ux.crypt ? T_DIM : T_LINE)            /* (CRYPT's stone eats LINE) */
-typedef struct {
-    int32_t i[FM_NBP], v[FM_NBP];                      /* the block it is reached at; the level (Q16 log2 / semitone Q16) */
-    int16_t x[FM_NBP];                                  /* its column */
-    uint8_t n, end[4];                                  /* how many; the point each stage ended at (0xFF: none) */
-} fm_env_line_t;
-typedef struct {
-    fm_env_line_t op[6], pitch;                         /* OP1 .. OP6, the pitch envelope */
-    int32_t held, n, modlvl;                            /* the key up's block, the last; MOD LVL on the modulators (Q16) */
-    uint32_t car, live, alg, fb;                        /* bit k: OP k+1 a carrier, sounding (OUTPUT > 0) */
-    uint8_t q[FP_SIZE + 1u];                            /* the patch through the macros */
-} fm_sim_t;
-
 /* log2 x, Q16 (x > 0): the exponent, the mantissa's log2 ~ f + 0.34 f (1 - f) (within 0.004) */
 static int32_t fm_log2(uint32_t x)
 {
@@ -286,64 +273,77 @@ static int32_t fm_log2(uint32_t x)
 /* block b's column: the held part, the release, each on a log axis (the attack gets room) */
 static int32_t fm_warp(const fm_sim_t *s, int32_t b)
 {
-    int32_t l0 = fm_log2(FM_TAU);
     if (b <= s->held)
-        return (FM_HW - 1) * (fm_log2((uint32_t)b * 256u + FM_TAU) - l0) / (fm_log2((uint32_t)s->held * 256u + FM_TAU) - l0);
-    return FM_HW + (FM_XW - FM_HW - 1) * (fm_log2((uint32_t)(b - s->held) * 256u + FM_TAU) - l0) /
-                       (fm_log2((uint32_t)(s->n - s->held) * 256u + FM_TAU) - l0);
+        return (FM_HW - 1) * (fm_log2((uint32_t)b * 256u + FM_TAU) - FM_LOG2_TAU) /
+               (fm_log2((uint32_t)s->held * 256u + FM_TAU) - FM_LOG2_TAU);
+    return FM_HW + (FM_XW - FM_HW - 1) * (fm_log2((uint32_t)(b - s->held) * 256u + FM_TAU) - FM_LOG2_TAU) /
+                       (fm_log2((uint32_t)(s->n - s->held) * 256u + FM_TAU) - FM_LOG2_TAU);
 }
-static void fm_bp(fm_env_line_t *l, int32_t i, int32_t v)
+static void fm_bp(fm_env_line_t *l, int16_t *bi, int32_t i, int32_t v)
 {
     if (l->n < FM_NBP) {
-        l->i[l->n] = i;
+        bi[l->n] = (int16_t)i;
         l->v[l->n++] = v;
     }
 }
-/* the note (MIDI 60 + TRANSP, velocity 100), its key up at `held` (< 0: found: once every sounding carrier holds,
- * a quarter more, at least 0.35 s; none by 4 s: at 4 s) and its release (the carriers 60 dB down, at most 2 s) */
-static void fm_run(fm_sim_t *s, const track_t *t, int32_t held)
+/* find when every sounding carrier holds, a quarter more (at least 0.35 s, at most 4 s); skips penv and non-carrier /
+ * silent ops */
+static int32_t fm_find_held(const fm_sim_t *s)
+{
+    fm6_env_t e[6];
+    uint32_t k, cl = s->car & s->live;
+    int32_t b, note = 60 + s->q[FP_TRNSP] - 24;
+    for (k = 0; k < 6u; k++)
+        if ((cl >> k) & 1u)
+            fm6_op_env_init(&e[k], s->q + (5u - k) * FP_OP, note, 100);
+    for (b = 0; b < 4 * 1378; b++) {
+        uint32_t hold = 1;
+        for (k = 0; k < 6u; k++)
+            if ((cl >> k) & 1u) {
+                (void)fm6_env_get(&e[k], s->q + (5u - k) * FP_OP);
+                hold &= e[k].ix >= 3u;
+            }
+        if (hold) {
+            b++;
+            return b + b / 4 > 482 ? b + b / 4 : 482;
+        }
+    }
+    return 4 * 1378;
+}
+/* the note (MIDI 60 + TRANSP, velocity 100), its key up at `held` and its release (the carriers 60 dB down, at most 2 s) */
+static void fm_run(fm_sim_t *s, int32_t held)
 {
     fm6_env_t e[6];
     fm6_penv_t pe;
-    uint32_t k, prev[6], pp = 0;
-    int32_t b, note, cap = held >= 0 ? held : 4 * 1378, last[7];
-    note = 60 + s->q[FP_TRNSP] - 24;
+    int16_t bi[7][FM_NBP];
+    uint32_t k, prev[6], pp = 0, cl = s->car & s->live;
+    int32_t b, note = 60 + s->q[FP_TRNSP] - 24, last[7];
     for (k = 0; k < 6u; k++) {
         fm6_op_env_init(&e[k], s->q + (5u - k) * FP_OP, note, 100);
         prev[k] = 0;
-        if (held >= 0) {
-            memset(&s->op[k], 0, sizeof s->op[k]);
-            memset(s->op[k].end, 0xFF, 4);
-            fm_bp(&s->op[k], 0, 0);
-        }
+        memset(&s->op[k], 0, sizeof s->op[k]);
+        memset(s->op[k].end, 0xFF, 4);
+        fm_bp(&s->op[k], bi[k], 0, 0);
     }
     fm6_penv_init(&pe, s->q);
-    if (held >= 0) {
-        memset(&s->pitch, 0, sizeof s->pitch);
-        memset(s->pitch.end, 0xFF, 4);
-        fm_bp(&s->pitch, 0, pe.level >> 8);
-    }
+    memset(&s->pitch, 0, sizeof s->pitch);
+    memset(s->pitch.end, 0xFF, 4);
+    fm_bp(&s->pitch, bi[6], 0, pe.level >> 8);
     for (b = 0;; b++) {
-        uint32_t quiet = 1, hold = 1;
-        if (b == cap) {
-            if (held < 0) {                             /* none held by 4 s */
-                fm_run(s, t, cap);
-                return;
-            }
+        uint32_t quiet = 1;
+        if (b == held) {
             for (k = 0; k < 6u; k++)
                 fm6_env_key(&e[k], s->q + (5u - k) * FP_OP, 0);
             fm6_penv_key(&pe, s->q, 0);
         }
         for (k = 0; k < 6u; k++) {
             int32_t lv = last[k] = fm6_env_get(&e[k], s->q + (5u - k) * FP_OP) >> 8;
-            if ((s->car >> k & 1u) && (s->live >> k & 1u)) {
-                hold &= e[k].ix >= 3u;
+            if ((cl >> k) & 1u)
                 quiet &= lv < FM_TOP - FM_SPAN;
-            }
-            if (held >= 0 && (e[k].ix != prev[k] || b + 1 == held)) {
+            if (e[k].ix != prev[k] || b + 1 == held) {
                 fm_env_line_t *l = &s->op[k];
                 uint32_t j;
-                fm_bp(l, b + 1, lv);
+                fm_bp(l, bi[k], b + 1, lv);
                 for (j = prev[k]; j < e[k].ix && j < 4u; j++)
                     l->end[j] = (uint8_t)(l->n - 1u);
                 prev[k] = e[k].ix;
@@ -351,35 +351,30 @@ static void fm_run(fm_sim_t *s, const track_t *t, int32_t held)
         }
         {
             int32_t pv = last[6] = fm6_penv_get(&pe, s->q) >> 8;
-            if (held >= 0 && (pe.ix != pp || b + 1 == held)) {
+            if (pe.ix != pp || b + 1 == held) {
                 uint32_t j;
-                fm_bp(&s->pitch, b + 1, pv);
+                fm_bp(&s->pitch, bi[6], b + 1, pv);
                 for (j = pp; j < pe.ix && j < 4u; j++)
                     s->pitch.end[j] = (uint8_t)(s->pitch.n - 1u);
                 pp = pe.ix;
             }
         }
-        if (held < 0 && hold) {                         /* found: run it again with the key up there */
-            b++;
-            fm_run(s, t, b + b / 4 > 482 ? b + b / 4 : 482);
-            return;
-        }
-        if (held >= 0 && b >= cap && (quiet || b - cap >= 2 * 1378)) {
+        if (b >= held && (quiet || b - held >= 2 * 1378)) {
             s->n = b + 1;
             break;
         }
     }
-    s->held = cap;
+    s->held = held;
     for (k = 0; k < 7u; k++) {                          /* the end of each line, and every point's column */
         fm_env_line_t *l = k < 6u ? &s->op[k] : &s->pitch;
         uint32_t j;
-        if (l->n && l->i[l->n - 1u] < s->n) {
+        if (l->n && bi[k][l->n - 1u] < s->n) {
             if (l->n == FM_NBP)
                 l->n--;
-            fm_bp(l, s->n, last[k]);
+            fm_bp(l, bi[k], s->n, last[k]);
         }
         for (j = 0; j < l->n; j++)
-            l->x[j] = (int16_t)fm_warp(s, l->i[j]);
+            l->x[j] = (uint8_t)fm_warp(s, bi[k][j]);
     }
 }
 /* the patch as it plays (the macros), its algorithm, carriers and sounding operators */
@@ -394,13 +389,12 @@ static void fm_ops(fm_sim_t *s, const track_t *t)
     s->live = 0;
     for (k = 0; k < 6u; k++)
         s->live |= (uint32_t)(s->q[(5u - k) * FP_OP + FP_OL] != 0) << k;
-    s->modlvl = clamp(t->p[P_E2], -64, 63) * 24 << 8;   /* (fm6_render: microsteps of 1/32 of an outlevel step) */
+    s->modlvl = clamp(t->p[P_E2], -64, 63) * (24 * 256);   /* (fm6_render: microsteps of 1/32 of an outlevel step) */
 }
 static void fm_sim(fm_sim_t *s, const track_t *t)
 {
     fm_ops(s, t);
-    s->held = 0;
-    fm_run(s, t, -1);
+    fm_run(s, fm_find_held(s));
 }
 /* line l's level at column x: between its breakpoints */
 static int32_t fm_at_x(const fm_env_line_t *l, int32_t x)
@@ -520,11 +514,13 @@ static void fm_under(int32_t x, int32_t y, int32_t foot)
     } else
         pg_under(x, y, FM_GY, foot, T_RAISE);
 }
-static void fm_line(const fm_env_line_t *l, int32_t dy, int32_t w, uint16_t c, const uint8_t *shade, const uint16_t *sh)
+static void fm_line(const fm_env_line_t *l, int32_t voff, int32_t dy, int32_t w, uint16_t c, const uint8_t *shade,
+                    const uint16_t *sh)
 {
     uint32_t j;
     for (j = 1; j < l->n; j++)
-        fm_seg(FM_X0 + l->x[j - 1u], fm_lvy(l->v[j - 1u]) + dy, FM_X0 + l->x[j], fm_lvy(l->v[j]) + dy, w, c, shade, sh);
+        fm_seg(FM_X0 + l->x[j - 1u], fm_lvy(l->v[j - 1u] + voff) + dy, FM_X0 + l->x[j],
+               fm_lvy(l->v[j] + voff) + dy, w, c, shade, sh);
 }
 /* a breakpoint's handle: a ring 9 px across on a dark halo; filled: the one the knob just turned. (FM6 LAB T) CRYPT a
  * skull (the one turned aflame, its eyes blood), NEON a sparkle (the one turned cyan and twice the size), QUARK a
@@ -638,12 +634,12 @@ static void fm_tabs(const fm_sim_t *s, const uint16_t *sh, int ratios)
     }
 }
 /* the handles on line l's stage ends (stages 0..3); filled: hot (0xFF none) */
-static void fm_handles(const fm_env_line_t *l, uint32_t hot, int32_t (*y)(int32_t))
+static void fm_handles(const fm_env_line_t *l, int32_t voff, uint32_t hot, int32_t (*y)(int32_t))
 {
     uint32_t j;
     for (j = 0; j < 4u; j++)
         if (l->end[j] != 0xFFu)
-            fm_ring(FM_X0 + l->x[l->end[j]], y(l->v[l->end[j]]), j == hot);
+            fm_ring(FM_X0 + l->x[l->end[j]], y(l->v[l->end[j]] + voff), j == hot);
 }
 /* the stage a window's hot knob moves (ENV 1: K1 K2 stage 1, K3 K4 stage 2; ENV 2: 3, 4), 0xFF: none */
 static uint32_t fm_hot_stage(uint32_t w)
@@ -667,16 +663,21 @@ static void fm_lines(const fm_sim_t *s, const uint16_t *sh, uint32_t w)
 {
     uint8_t shade[FM_XW];
     uint16_t glow[12];
-    uint32_t k, sel = fm_ui[0] % 6u, pass, best = 0, bk = 0;
-    int32_t x, bx = 0;
+    uint32_t k, sel = fm_ui[0] % 6u, pass, best = 0, bk = 6u;
+    int32_t x, bx = 0, shade_k = -1;
     char b[24];
-    for (k = 0; k < 6u; k++)                            /* where it bites most (the carrier, the column) */
-        if ((s->car & s->live) >> k & 1u) {
-            uint32_t fed = fm_feeders(s->alg, k), h;
-            for (x = 0; x < FM_XW; x++)
-                if ((h = fm_heat(s, k, fed, x)) > best)
-                    best = h, bx = x, bk = k;
-        }
+    int need_pre = ux.neon || ux.quark;
+    if (need_pre)
+        for (k = 0; k < 6u; k++)                        /* where it bites most (the carrier, the column) */
+            if ((s->car & s->live) >> k & 1u) {
+                uint32_t fed = fm_feeders(s->alg, k), h;
+                shade_k = (int32_t)k;
+                for (x = 0; x < FM_XW; x++) {
+                    shade[x] = (uint8_t)(h = fm_heat(s, k, fed, x));
+                    if (h > best)
+                        best = h, bx = x, bk = k;
+                }
+            }
     if (ux.neon) {                                      /* ((FM6 LAB T) NEON: the sun and the grid floor behind; */
         ne_sun(FM_X0 + 172, FM_GY + FM_GH - 28, 24, 62);   /* the brightest moment a laser) */
         ne_grid(FM_X0, FM_X0 + FM_XW, FM_GY + FM_GH - 28, FM_GY + FM_GH, NE_VIOLET, T_SURF);
@@ -700,35 +701,29 @@ static void fm_lines(const fm_sim_t *s, const uint16_t *sh, uint32_t w)
             if (!(s->live >> k & 1u) || (pass == 2u) != (k == sel) || (pass < 2u && (uint32_t)car != pass))
                 continue;
             if (!car) {
-                fm_env_line_t l = s->op[k];
-                uint32_t j;
                 uint16_t c = k == sel ? T_TRK(k) : ux_mix(T_SURF, T_TRK(k), 70);
-                for (j = 0; j < l.n; j++)
-                    l.v[j] += s->modlvl;
                 if (ux.neon)                            /* (NEON: a tube's glow; QUARK: a bubble chamber's dots) */
-                    fm_line(&l, 0, wd + 2, ux_mix(c, T_SURF, 62), 0, 0);
-                fm_line(&l, 0, ux.quark ? -wd : wd, c, 0, 0);
+                    fm_line(&s->op[k], s->modlvl, 0, wd + 2, ux_mix(c, T_SURF, 62), 0, 0);
+                fm_line(&s->op[k], s->modlvl, 0, ux.quark ? -wd : wd, c, 0, 0);
                 continue;
             }
-            {
-                uint32_t fed = fm_feeders(s->alg, k);
-                for (x = 0; x < FM_XW; x++)
-                    shade[x] = (uint8_t)fm_heat(s, k, fed, x);
+            if ((int32_t)k != shade_k) {
+                uint32_t fed = fm_feeders(s->alg, k), h;
+                shade_k = (int32_t)k;
+                for (x = 0; x < FM_XW; x++) {
+                    shade[x] = (uint8_t)(h = fm_heat(s, k, fed, x));
+                    if (!need_pre && (h > best || (best && h == best && k < bk)))
+                        best = h, bx = x, bk = k;
+                }
             }
             if (ux.neon)
-                fm_line(&s->op[k], 0, 7, 0, shade, glow);   /* (its glow) */
+                fm_line(&s->op[k], 0, 0, 7, 0, shade, glow);   /* (its glow) */
             else
-                fm_line(&s->op[k], 1, 5, T_BG, 0, 0);       /* a shadow under it */
-            fm_line(&s->op[k], 0, k == sel ? 5 : 4, 0, shade, sh);
+                fm_line(&s->op[k], 0, 1, 5, T_BG, 0, 0);       /* a shadow under it */
+            fm_line(&s->op[k], 0, 0, k == sel ? 5 : 4, 0, shade, sh);
         }
-    if (s->live >> sel & 1u) {
-        fm_env_line_t l = s->op[sel];
-        uint32_t j;
-        if (!(s->car >> sel & 1u))
-            for (j = 0; j < l.n; j++)
-                l.v[j] += s->modlvl;
-        fm_handles(&l, fm_hot_stage(w), fm_lvy);
-    }
+    if (s->live >> sel & 1u)
+        fm_handles(&s->op[sel], (s->car >> sel & 1u) ? 0 : s->modlvl, fm_hot_stage(w), fm_lvy);
     if (best) {                                         /* where it bites most: a mark under it, the caption */
         int32_t r, lo = 0, hi = s->n;                   /* (the block at that column: the axis rises) */
         if (ux.crypt) {                                 /* ((FM6 LAB T) CRYPT: a flame; NEON, QUARK: theirs behind) */
@@ -867,53 +862,56 @@ static int32_t fm_range(int32_t cents)
         ;
     return R[i];
 }
+static int32_t fm_pitch_y12(int32_t v) { return fm_pitch_y(v * 12); }
 static void fm_pitch(const fm_sim_t *s, uint16_t c, uint32_t w)
 {
-    fm_env_line_t l = s->pitch;
+    const fm_env_line_t *l = &s->pitch;
     int32_t x, m = 0;
     uint32_t j, flat = 1;
     for (x = 0; x < FM_XW; x++)                         /* the sound behind, its outline (the theme's fill) */
         fm_under(FM_X0 + x, fm_lvy(fm_loud(s, x)), FM_GY + FM_GH);
-    for (j = 0; j < l.n; j++) {                         /* octaves -> semitones; the range */
-        l.v[j] *= 12;
-        x = (l.v[j] < 0 ? -l.v[j] : l.v[j]) * 100 / 65536;
+    for (j = 0; j < l->n; j++) {                        /* octaves -> semitones; the range */
+        int32_t sv = l->v[j] * 12;
+        x = (sv < 0 ? -sv : sv) * 100 / 65536;
         m = x > m ? x : m;
-        flat &= l.v[j] == 0;
+        flat &= sv == 0;
     }
     fm_prng = fm_range(m);
     cv_rect(FM_X0, FM_GY + FM_GH / 2, FM_XW, 1, FM_GUIDE);
-    for (j = 1; j < l.n; j++)
-        fm_seg2(FM_X0 + l.x[j - 1u], fm_pitch_y(l.v[j - 1u]), FM_X0 + l.x[j], fm_pitch_y(l.v[j]), 2, c);
-    fm_handles(&l, ui.hot_t && (w == 1u || w == 2u) ? (w - 1u) * 2u + ui.hot_col / 2u : 0xFFu, fm_pitch_y);
+    for (j = 1; j < l->n; j++)
+        fm_seg2(FM_X0 + l->x[j - 1u], fm_pitch_y12(l->v[j - 1u]), FM_X0 + l->x[j], fm_pitch_y12(l->v[j]), 2, c);
+    fm_handles(l, 0, fm_hot_stage(w), fm_pitch_y12);
     fm_range_labels();
     cv_text_on(10, FM_CY + CAP_IN(S, 12), &AF_S, flat ? "NO PITCH MOVEMENT" : "PITCH OVER THE NOTE", T_MID, T_SURF);
     fm_caption(s, 0);
 }
-static void fm_lfo(const fm_sim_t *s, uint16_t c)
+static void fm_lfo(fm_sim_t *s, uint16_t c)
 {
     const uint8_t *q = s->q;
     fm6_lfo_t lf;
     fm6_env_t e[6];
-    int16_t vib[FM_XW];
-    uint8_t loud[FM_XW], trem[FM_XW];
+    int16_t *vib = s->vib;
+    uint8_t *loud = s->loud, *trem = s->trem;
     int32_t b, x = 0, m = 0, in = -1, note = 60 + q[FP_TRNSP] - 24;
-    uint32_t k, pmd = (uint32_t)(q[FP_LPMD] % 100u) * 165u >> 6, amd = (uint32_t)(q[FP_LAMD] % 100u) * 165u >> 6;
+    uint32_t k, cl = s->car & s->live, pmd = (uint32_t)(q[FP_LPMD] % 100u) * 165u >> 6,
+             amd = (uint32_t)(q[FP_LAMD] % 100u) * 165u >> 6;
     char t[40];
     memset(&lf, 0, sizeof lf);
     fm6_lfo_reset(&lf, q);
     fm6_lfo_key(&lf);
     for (k = 0; k < 6u; k++)
-        fm6_op_env_init(&e[k], q + (5u - k) * FP_OP, note, 100);
+        if ((cl >> k) & 1u)
+            fm6_op_env_init(&e[k], q + (5u - k) * FP_OP, note, 100);
     for (b = 0; b < 2 * 1378 && x < FM_XW; b++) {       /* two seconds, a column every 12.5 blocks */
         int32_t v = fm6_lfo_sample(&lf), d = fm6_lfo_delay(&lf), lv = 0;
         int32_t sens = FM6_PMS[q[FP_LPMS] & 7u] * (v - (1 << 23));
         int32_t pm = (int32_t)(((int64_t)(pmd * (uint32_t)d) * sens) >> 39);   /* Q24 octaves (fm6_note_compute) */
         uint32_t am = (uint32_t)(((int64_t)((amd * (uint32_t)d) >> 8) * ((1 << 24) - v)) >> 24);
-        for (k = 0; k < 6u; k++) {
-            int32_t ev = fm6_env_get(&e[k], q + (5u - k) * FP_OP) >> 8;
-            if ((s->car & s->live) >> k & 1u)
+        for (k = 0; k < 6u; k++)
+            if ((cl >> k) & 1u) {
+                int32_t ev = fm6_env_get(&e[k], q + (5u - k) * FP_OP) >> 8;
                 lv = ev > lv ? ev : lv;
-        }
+            }
         if (in < 0 && d >= 1 << 22 && (pmd || amd))
             in = b;
         if (b >= x * (2 * 1378 - 1) / (FM_XW - 1)) {
@@ -967,25 +965,26 @@ static void fm_scroll(uint32_t w)
 }
 static void fm_draw(uint32_t pg, const track_t *t, uint16_t c)
 {
-    static fm_sim_t s __attribute__((section(".pool")));   /* (1.2 KB: off the stack and the ISR's globals) */
+    fm_sim_t *s = &graph_buf.fm;
     uint16_t sh[12];
     uint32_t w = fm_ui[1 + pg] % FM_NWIN;
     fm_ramp(sh);
     if (pg && w == FMW_ALGO) {
         fm_algo(t, c);
     } else if (!pg && (w == FMW_KEYS || w == FMW_MORE)) {
-        fm_ops(&s, t);
-        fm_tabs(&s, sh, 0);
+        fm_ops(s, t);
+        fm_tabs(s, sh, 0);
         fm_keys(c);
+    } else if (pg && (w == FMW_LFO || w == FMW_DEPTH)) {
+        fm_ops(s, t);
+        fm_lfo(s, c);
     } else {
-        fm_sim(&s, t);
-        if (pg && (w == FMW_LFO || w == FMW_DEPTH))
-            fm_lfo(&s, c);
-        else if (pg)
-            fm_pitch(&s, c, w);
+        fm_sim(s, t);
+        if (pg)
+            fm_pitch(s, c, w);
         else {
-            fm_tabs(&s, sh, w == FMW_TONE);
-            fm_lines(&s, sh, w);
+            fm_tabs(s, sh, w == FMW_TONE);
+            fm_lines(s, sh, w);
         }
     }
     fm_scroll(w);

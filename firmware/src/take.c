@@ -10,9 +10,14 @@
 #define TAKE_KV 64u                                   /* knob moves (one per pass, step and parameter) */
 #define TAKE_LAT 0u                                   /* samples a stamp is moved back (the key's way to the ISR):
                                                        * 0 as REC; the calibration knob for the hardware */
-typedef struct { uint16_t pass; uint8_t trk, step, note, vel; int8_t feel; } take_ev_t;   /* vel 0: the note's end;
-                                                       * feel: where it was played, its step's NUDGE with FEEL */
-typedef struct { uint16_t pass; uint8_t trk, step, param; int16_t value; } take_kv_t;
+typedef struct {
+    uint16_t pass;
+    uint16_t trk : 3, step : 6, note : 7;
+    uint8_t vel;
+    int8_t feel;
+} take_ev_t;                                          /* vel 0: the note's end; feel: its step's NUDGE with FEEL */
+typedef struct { uint16_t pass; uint8_t trk, step, param; int8_t value; } take_kv_t;
+_Static_assert(sizeof(take_ev_t) == 6u && sizeof(take_kv_t) == 6u, "take entries packed");
 static take_ev_t take_ev[TAKE_EV] __attribute__((section(".ramx")));   /* (after the RAM code: app.ld) */
 static take_kv_t take_kv[TAKE_KV] __attribute__((section(".ramx")));
 static volatile uint32_t take_ev_n;                   /* entries ever written (the slot: n % TAKE_EV) */
@@ -113,7 +118,7 @@ static void take_knob(track_t *t, uint32_t id, int16_t value)
     step = take_stamp(t, &pass, &feel);               /* (a knob move: on the grid, its feel unused) */
     for (i = 0; i < n; i++)
         if (take_kv[i].pass == pass && take_kv[i].trk == k && take_kv[i].step == step && take_kv[i].param == id) {
-            take_kv[i].value = value;
+            take_kv[i].value = (int8_t)value;
             return;
         }
     i = take_kv_n++ % TAKE_KV;
@@ -121,5 +126,5 @@ static void take_knob(track_t *t, uint32_t id, int16_t value)
     take_kv[i].trk = (uint8_t)k;
     take_kv[i].step = (uint8_t)step;
     take_kv[i].param = (uint8_t)id;
-    take_kv[i].value = value;
+    take_kv[i].value = (int8_t)value;
 }

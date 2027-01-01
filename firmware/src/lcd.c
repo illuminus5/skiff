@@ -71,11 +71,14 @@ static void lcd_window(uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1)
     lcd_cmd(0x2C);
 }
 
-static uint16_t lcd_fillbuf[240];
+typedef uint32_t lcd_u32_t __attribute__((may_alias));
+static _Alignas(4) uint16_t lcd_fillbuf[240];
+static uint16_t lcd_fill_c;
+static uint16_t lcd_fill_k;
 
 static void lcd_fill(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint16_t c)
 {
-    uint32_t i, n, k, sw = (uint16_t)((c >> 8) | (c << 8));
+    uint32_t i, n, k;
     LCD_CAST(x, y, w, h, c, 0, 0u);
     if (!w || !h || x >= 240u || y >= 240u)
         return;
@@ -83,10 +86,20 @@ static void lcd_fill(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint16_t c)
         w = 240u - x;
     if (y + h > 240u)
         h = 240u - y;
-    lcd_sync();
     k = 240u / w * w;                       /* whole rows per transfer (narrow fills: one DMA) */
-    for (i = 0; i < k; i++)
-        lcd_fillbuf[i] = (uint16_t)sw;
+    if (!lcd_fill_k || lcd_fill_c != c || k > lcd_fill_k) {
+        uint32_t sw = (uint16_t)((c >> 8) | (c << 8));
+        uint32_t s32 = sw | (sw << 16);
+        lcd_u32_t *p32 = (lcd_u32_t *)(void *)lcd_fillbuf;
+        uint32_t k2 = k >> 1;
+        lcd_sync();
+        for (i = 0; i < k2; i++)
+            p32[i] = s32;
+        if (k & 1u)
+            lcd_fillbuf[k - 1u] = (uint16_t)sw;
+        lcd_fill_c = c;
+        lcd_fill_k = (uint16_t)k;
+    }
     lcd_window(x, y, x + w - 1u, y + h - 1u);
     for (n = w * h; n; n -= k) {
         if (k > n)
@@ -204,7 +217,7 @@ static void lcd_wake_now(void)
 #define PADLED_LATCH 250u
 static uint8_t padled_buf[PADLED_LATCH + PADLED_N * 24u] __attribute__((section(".pool")));   /* (main loop only) */
 static uint32_t padled_rgb[PADLED_N] __attribute__((section(".pool")));
-static uint8_t padled_dirty = 1;                   /* (the first flush darkens what the firmware before left lit) */
+static uint16_t padled_dirty = 0xFFFFu;            /* (the first flush darkens what the firmware before left lit) */
 /* hardware pad (0..7 the top row, 8..15 the bottom row, left to right) -> its place in the chain (stock table) */
 static const uint8_t PADLED_SLOT[PADLED_N] = {0, 15, 14, 13, 12, 11, 10, 9, 1, 2, 3, 4, 5, 6, 7, 8};
 
@@ -213,20 +226,26 @@ static void padled_set(uint32_t pad, uint8_t r, uint8_t g, uint8_t b)
     uint32_t c = (uint32_t)g << 16 | (uint32_t)r << 8 | b;
     if (pad < PADLED_N && padled_rgb[pad] != c) {
         padled_rgb[pad] = c;
-        padled_dirty = 1;
+        padled_dirty |= (uint16_t)(1u << pad);
     }
 }
 
 static void padled_flush(void)
 {
     uint32_t p, i;
-    if (!padled_dirty)
+    uint16_t dirty = padled_dirty;
+    if (!dirty)
         return;
     padled_dirty = 0;
     for (p = 0; p < PADLED_N; p++) {
-        uint8_t *o = padled_buf + PADLED_LATCH + PADLED_SLOT[p] * 24u;
+        uint8_t *o;
+        uint32_t rgb;
+        if (!(dirty & (1u << p)))
+            continue;
+        o = padled_buf + PADLED_LATCH + PADLED_SLOT[p] * 24u;
+        rgb = padled_rgb[p];
         for (i = 0; i < 24u; i++)
-            o[i] = (padled_rgb[p] >> (23u - i)) & 1u ? 0xF0u : 0xC0u;
+            o[i] = (rgb >> (23u - i)) & 1u ? 0xF0u : 0xC0u;
     }
     lcd_sync();
     fm1_padled_send(padled_buf, sizeof padled_buf);

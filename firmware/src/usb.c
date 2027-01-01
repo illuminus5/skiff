@@ -148,11 +148,14 @@ static struct {
     uint8_t up, config, pend_addr, has_pend_addr, e0_tx, e0_zlp;
     const uint8_t *e0_src;
     uint16_t e0_left;
-    uint32_t resets, setups, rx_pkts, tx_pkts, sof_seen, timeouts, no_sof;
-    uint32_t suspends, max_gap, retries, frame_stalls;   /* diagnostics: suspend events, longest run of polls without SOF */
+    uint32_t resets, setups, rx_pkts, tx_pkts, timeouts, retries;
+#ifndef FELUCCA_LOADER
+    uint32_t sof_seen, no_sof;
+    uint32_t suspends, max_gap, frame_stalls;   /* diagnostics: suspend events, longest run of polls without SOF */
     uint16_t frame, frame_same;  /* last SOF frame number and how long it has not moved (x 10 ms) */
-    uint8_t detached;            /* usb_detach() was called: no retry */
     volatile uint8_t suspended;  /* bus idle > 3 ms (unplugged or host asleep): the UI hides "USB" */
+#endif
+    uint8_t detached;            /* usb_detach() was called: no retry */
     uint8_t last_setup[8];
     uint8_t sysex[16];
     uint8_t sx_len, sx_on;
@@ -168,19 +171,19 @@ static struct {
 static uint8_t sx_frame[640];
 static uint32_t sx_pos;
 static volatile uint32_t sx_frame_len;
-static volatile uint8_t sx_ready, sx_collect, sx_busy;
+static volatile uint8_t sx_ready, sx_collect;
+#ifndef FELUCCA_LOADER
+static volatile uint8_t sx_busy;
+#endif
 #define SXQ 64u
 static uint32_t sx_out_q[SXQ];
 static volatile uint32_t so_w, so_r;
 #endif
 
+#ifndef FELUCCA_LOADER
 /* MIDI rings: 4-byte USB-MIDI event packets */
 #define MQ 64u
-#ifdef FELUCCA_LOADER
-#define MQO MQ
-#else
 #define MQO 128u                 /* (2.2) MIDI OUT: two halves of a busy pattern's notes wait for their blocks to play */
-#endif
 static uint32_t midi_in_q[MQ], midi_out_q[MQO];
 static uint32_t midi_in_ms[MQ];
 static uint8_t midi_in_source[MQ];                    /* 1 USB, 2 TRS */
@@ -204,6 +207,7 @@ static int midi_enqueue(uint32_t pkt, uint32_t source)
     mi_w++;
     return 1;
 }
+#endif
 
 #ifndef FELUCCA_LOADER
 /* (2.2) MIDI OUT leaves when the audio it belongs to plays, not when it is rendered (a half's four blocks at once: up to
@@ -518,35 +522,26 @@ static int get_desc(uint32_t wvalue, const uint8_t **d, uint16_t *l)
 }
 
 /* ---------------------------------------------------------- the SIE --- */
-static void sie_wr(uint32_t r, uint32_t v)
-{
-    uint32_t n = 20000;
-    if (!fm1_usb_sie_on())
-        return;
-    fm1_usb_sie_wr_start(r, v);
-    while (!fm1_usb_sie_done() && --n)
-        ;
-    if (n)
-        usb.timeouts = 0;                               /* consecutive failures only */
-    else if (++usb.timeouts > 50u)
-        usb.up = 0;                                     /* SIE dead (no clock?): stop polling it */
-}
-
-static uint32_t sie_rd(uint32_t r)
+static uint32_t sie_op(uint32_t r, uint32_t v)
 {
     uint32_t n = 20000;
     if (!fm1_usb_sie_on())
         return 0;
-    fm1_usb_sie_rd_start(r);
+    if (v > 0xFFu)
+        fm1_usb_sie_rd_start(r);
+    else
+        fm1_usb_sie_wr_start(r, v);
     while (!fm1_usb_sie_done())
         if (!--n) {
             if (++usb.timeouts > 50u)
-                usb.up = 0;
+                usb.up = 0;                             /* SIE dead (no clock?): stop polling it */
             return 0;
         }
-    usb.timeouts = 0;
-    return fm1_usb_sie_data();
+    usb.timeouts = 0;                                   /* consecutive failures only */
+    return v > 0xFFu ? fm1_usb_sie_data() : 0u;
 }
+static inline void sie_wr(uint32_t r, uint32_t v) { (void)sie_op(r, v & 0xFFu); }
+static inline uint32_t sie_rd(uint32_t r) { return sie_op(r, 0x100u); }
 
 #if FELUCCA_UAC
 static void uac_ep4_reset(void)                         /* drop a queued packet; isochronous mode */
@@ -667,7 +662,7 @@ static void e0_send(const uint8_t *p, uint16_t len, uint16_t wlen)
     e0_chunk();
 }
 
-static void ep0_service(void)
+static __attribute__((noinline)) void ep0_service(void)
 {
     static const uint8_t zero2[2];
     uint32_t csr, i;
@@ -948,23 +943,19 @@ static void midi_in_event(uint32_t pkt)                 /* one USB-MIDI event pa
         sx_collect = 0;
 #endif
     }
+#ifndef FELUCCA_LOADER
     if (cin == 0xFu && (st == 0xF8u || st == 0xFAu || st == 0xFBu || st == 0xFCu)) {
         midi_enqueue(0xFu | st << 8, 1u);
-#if BOARD_SMK37 && !defined(FELUCCA_LOADER)
+#if BOARD_SMK37
         if (MSET(15, 17) & MO_THRU_ON)                 /* ((2.2) THRU: USB IN to the TRS jack's MIDI OUT) */
             smk_uart_tx_rt(st);
 #endif
         return;
     }
-#ifdef FELUCCA_LOADER
-    if (cin >= 8u && cin <= 0xEu && (st >> 4) == cin && !((pkt >> 16) & 0x80u) &&
-        ((cin == 0xCu || cin == 0xDu) || !(pkt & 0x80000000u))) {
-#else
     if (((cin >= 8u && cin <= 0xEu && (st >> 4) == cin) || (cin == 3u && st == 0xF2u)) && !((pkt >> 16) & 0x80u) &&
         ((cin == 0xCu || cin == 0xDu) || !(pkt & 0x80000000u))) {   /* ((2.2) and Song Position) */
-#endif
         midi_enqueue(pkt, 1u);
-#if BOARD_SMK37 && !defined(FELUCCA_LOADER)
+#if BOARD_SMK37
         if (MSET(15, 17) & MO_THRU_ON) {               /* (whole messages: TIMER5 is the jack's one writer) */
             smk_uart_tx_put(st);
             smk_uart_tx_put((pkt >> 16) & 0x7Fu);
@@ -973,6 +964,7 @@ static void midi_in_event(uint32_t pkt)                 /* one USB-MIDI event pa
         }
 #endif
     }
+#endif
 }
 
 /* one EP1 OUT packet (<= 16 events) into the MIDI ring, or 0: fewer than 16 + 8 slots free, so the packet
@@ -992,7 +984,7 @@ static int ep1_take(const uint8_t *b, uint32_t n)
     return 1;
 }
 
-static void ep1_rx(void)                                /* leaves the packet (NAK) while the ring is too full */
+static __attribute__((noinline)) void ep1_rx(void)        /* leaves the packet (NAK) while the ring is too full */
 {
     uint32_t csr, n;
     sie_wr(S_INDEX, 1);
@@ -1023,7 +1015,9 @@ static void ota_idle(void);
 static int ota_wire_send(const uint8_t *p, uint32_t n)   /* F0..F7 -> USB-MIDI SysEx packets */
 {
     uint32_t i = 0, t0 = ota_now_ms();
+#ifndef FELUCCA_LOADER
     sx_busy = 1;
+#endif
     while (i < n) {
         uint32_t k = n - i >= 3u ? 3u : n - i, pkt;
         uint32_t cin = k == 3u && i + 3u < n ? 4u : k == 3u ? 7u : 4u + k;   /* 4 continues; 5/6/7 end */
@@ -1031,7 +1025,9 @@ static int ota_wire_send(const uint8_t *p, uint32_t n)   /* F0..F7 -> USB-MIDI S
               (k > 2u ? (uint32_t)p[i + 2] << 24 : 0u);
         while (so_w - so_r >= SXQ) {
             if (!*(volatile uint8_t *)&usb.config || ota_now_ms() - t0 > 200u) {
+#ifndef FELUCCA_LOADER
                 sx_busy = 0;
+#endif
                 return -1;
             }
             ota_idle();
@@ -1041,7 +1037,9 @@ static int ota_wire_send(const uint8_t *p, uint32_t n)   /* F0..F7 -> USB-MIDI S
         so_w++;
         i += k;
     }
+#ifndef FELUCCA_LOADER
     sx_busy = 0;
+#endif
     return 0;
 }
 static int ota_frame_get(const uint8_t **p, uint32_t *n)
@@ -1063,22 +1061,17 @@ static void ota_frame_done(void)
 #ifdef FELUCCA_LOADER
 static void ep1_tx(void)
 {
-    uint32_t csr, n = 0;
 #if FELUCCA_OTA
-    if (mo_w == mo_r && so_w == so_r)
+    uint32_t csr, n = 0;
+    if (so_w == so_r)
         return;
-#else
-    if (mo_w == mo_r)
-        return;
-#endif
     sie_wr(S_INDEX, 1);
     csr = sie_rd(S_TXCSR1);
     if (csr & 0x01u)
         return;                                         /* previous packet still pending */
     if (csr & 0x80u)
         sie_wr(S_TXCSR1, csr & ~0x80u);
-#if FELUCCA_OTA
-    while (so_r != so_w && n < 64u) {                   /* SysEx first, never split by notes */
+    while (so_r != so_w && n < 64u) {
         uint32_t pkt = sx_out_q[so_r % SXQ];
         ep1tx[n] = (uint8_t)pkt;
         ep1tx[n + 1] = (uint8_t)(pkt >> 8);
@@ -1087,26 +1080,12 @@ static void ep1_tx(void)
         n += 4u;
         so_r++;
     }
-    while (!sx_busy && so_r == so_w && mo_r != mo_w && n < 64u) {
-#else
-    while (mo_r != mo_w && n < 64u) {
-#endif
-        uint32_t pkt;
-        RING_PUBLISH();                                 /* the audio ISR (producer) can preempt us: */
-        pkt = midi_out_q[mo_r % MQ];                    /* slot read strictly between the index checks */
-        ep1tx[n] = (uint8_t)pkt;
-        ep1tx[n + 1] = (uint8_t)(pkt >> 8);
-        ep1tx[n + 2] = (uint8_t)(pkt >> 16);
-        ep1tx[n + 3] = (uint8_t)(pkt >> 24);
-        n += 4u;
-        RING_PUBLISH();
-        mo_r++;
-    }
     if (!n)
         return;
     fm1_usb_ep_send(1, ep1tx, n);
     sie_wr(S_TXCSR1, sie_rd(S_TXCSR1) | 0x01u);
     usb.tx_pkts++;
+#endif
 }
 #else
 /* (2.2) TIMER5: from usb_poll, and nested in a render as uac_service (main.c: INDEX set on every access, TIMER5 never
@@ -1212,14 +1191,17 @@ static inline int32_t uac_s16(int32_t v)
  * steady hiss instead of an error tied to the note. A word with nothing below it (USB LEVEL FIXED, silence) stays as it
  * is. One generator, the audio ISR's (core 0): the same output for the same music */
 static uint32_t uac_rng = 0x2545F491u;
-static inline int32_t uac_dith(int32_t v, uint32_t lo)
+static inline int32_t uac_dith_r(int32_t v, uint32_t lo, uint32_t *rng)
 {
     int32_t x = v * 128 + (int32_t)lo;
+    uint32_t r;
     if (!lo)
         return v;
-    uac_rng = uac_rng * 1664525u + 1013904223u;
-    return (x + 64 + (int32_t)(uac_rng >> 25) + (int32_t)((uac_rng >> 18) & 127u) - 127) >> 7;
+    r = *rng * 1664525u + 1013904223u;
+    *rng = r;
+    return (x + 64 + (int32_t)(r >> 25) + (int32_t)((r >> 18) & 127u) - 127) >> 7;
 }
+static inline int32_t uac_dith(int32_t v, uint32_t lo) { return uac_dith_r(v, lo, &uac_rng); }
 
 #if FELUCCA_UAC
 /* ---- the audio input: audio.c produces (render start, then each block), TIMER5 consumes ---- */
@@ -1267,37 +1249,35 @@ static __attribute__((noinline)) void uac_render_start(void)   /* audio ISR, bef
  * 64-bit sums. */
 static __attribute__((noinline)) void uac_tap48(const int32_t *out, const uint8_t *lo, uint32_t n)
 {
-    uint32_t w = ua_w, i, j, k = 0, h = rs.w, ph = rs.ph;
+    uint32_t w = ua_w, i, k = 0, h = rs.w, ph = rs.ph, rng = uac_rng;
     if (UA_N - (w - ua_r) < n + n / 8u + 2u) {         /* nobody reads: drop the block (<= n * 160 / 147 + 1) */
         uac.overruns++;
         return;
     }
     for (i = 0; i < n; i++) {
         uint32_t s = h & (RS_H - 1u);
-        int16_t l = (int16_t)uac_s16(uac_dith(out[2u * i], lo[2u * i])),   /* ((2.5, #110)) */
-                r = (int16_t)uac_s16(uac_dith(out[2u * i + 1u], lo[2u * i + 1u]));
+        int16_t l = (int16_t)uac_s16(uac_dith_r(out[2u * i], lo[2u * i], &rng)),   /* ((2.5, #110)) */
+                r = (int16_t)uac_s16(uac_dith_r(out[2u * i + 1u], lo[2u * i + 1u], &rng));
         rs.l[s] = rs.l[s + RS_H] = l;
         rs.r[s] = rs.r[s + RS_H] = r;
         h++;
         s = (h - UAC_FIR_N) & (RS_H - 1u);              /* the window: oldest .. this frame */
         do {
-            const int16_t *x = &rs.l[s];                /* R: x[2 * RS_H] */
+            const int16_t *xl = &rs.l[s], *xr = &rs.r[s];
             int64_t al = 0, ar = 0;
             int32_t yl, yr;
-            if (ph < UAC_FIR_L / 2u) {
-                const int16_t *c = UAC_FIR[ph];
-                for (j = UAC_FIR_N; j; j--, x++) {
-                    int32_t t = *c++;
-                    al += (int64_t)t * x[0];
-                    ar += (int64_t)t * x[2u * RS_H];
-                }
-            } else {
-                const int16_t *c = &UAC_FIR[UAC_FIR_L - 1u - ph][UAC_FIR_N - 1u];
-                for (j = UAC_FIR_N; j; j--, x++) {
-                    int32_t t = *c--;
-                    al += (int64_t)t * x[0];
-                    ar += (int64_t)t * x[2u * RS_H];
-                }
+            /* The second half uses the same rows in reverse. Keep the tap index unsigned
+             * so the last decrement wraps without forming a pointer before the array. */
+            uint32_t rev = ph >= UAC_FIR_L / 2u;
+            const int16_t *c = UAC_FIR[rev ? UAC_FIR_L - 1u - ph : ph];
+            uint32_t tap = rev ? UAC_FIR_N - 1u : 0u, stride = rev ? -1u : 1u;
+            /* Two taps per trip share the history address and loop control. */
+            _Static_assert(!(UAC_FIR_N & 1u), "USB FIR tap pairs");
+            for (const int16_t *end = xl + UAC_FIR_N; xl != end; xl += 2, xr += 2) {
+                int32_t t = c[tap], u = c[tap + stride];
+                tap += 2u * stride;
+                al += (int64_t)t * xl[0] + (int64_t)u * xl[1];
+                ar += (int64_t)t * xr[0] + (int64_t)u * xr[1];
             }
             yl = uac_s16((int32_t)((al + (1 << (UAC_FIR_Q - 1))) >> UAC_FIR_Q));
             yr = uac_s16((int32_t)((ar + (1 << (UAC_FIR_Q - 1))) >> UAC_FIR_Q));
@@ -1314,6 +1294,7 @@ static __attribute__((noinline)) void uac_tap48(const int32_t *out, const uint8_
         } while (ph < UAC_FIR_L);
         ph -= UAC_FIR_L;
     }
+    uac_rng = rng;
     rs.w = h;
     rs.ph = ph;
     RING_PUBLISH();
@@ -1349,9 +1330,14 @@ static __attribute__((noinline)) void uac_tap(const int32_t *out, const uint8_t 
         (void)out;
     }
 #else
-    for (i = 0; i < n; i++)
-        ua_ring[(w + i) & (UA_N - 1u)] = (uint32_t)(uint16_t)uac_s16(uac_dith(out[2u * i], lo[2u * i])) |
-                                         (uint32_t)(uint16_t)uac_s16(uac_dith(out[2u * i + 1u], lo[2u * i + 1u])) << 16;
+    {
+        uint32_t rng = uac_rng;
+        for (i = 0; i < n; i++)
+            ua_ring[(w + i) & (UA_N - 1u)] =
+                (uint32_t)(uint16_t)uac_s16(uac_dith_r(out[2u * i], lo[2u * i], &rng)) |
+                (uint32_t)(uint16_t)uac_s16(uac_dith_r(out[2u * i + 1u], lo[2u * i + 1u], &rng)) << 16;
+        uac_rng = rng;
+    }
 #endif
     RING_PUBLISH();
     ua_w = w + n;
@@ -1439,11 +1425,14 @@ static void uac_service(void)
 }
 #endif
 
-static void usb_poll(void)                              /* TIMER5 ISR, 2 kHz */
+static __attribute__((noinline)) void usb_poll(void)      /* TIMER5 ISR, 2 kHz */
 {
     uint32_t iu, it, ir;
     if (!usb.up)
         return;
+#ifdef FELUCCA_LOADER
+    (void)fm1_usb_sof_take();
+#else
     if (fm1_usb_sof_take()) {                           /* SOF pending: NOT a reliable "host is there" */
                                                         /* (it keeps firing with the cable out) */
         usb.sof_seen++;
@@ -1467,26 +1456,26 @@ static void usb_poll(void)                              /* TIMER5 ISR, 2 kHz */
             }
         }
     }
+#endif
     iu = sie_rd(S_INTRUSB);
-#ifdef FELUCCA_LOADER
-    it = sie_rd(S_INTRTX1) | sie_rd(S_INTRTX2) << 8;    /* the update loader reads both */
-    ir = sie_rd(S_INTRRX1) | sie_rd(S_INTRRX2) << 8;
-#else
     it = sie_rd(S_INTRTX1);                             /* EP0..7 only: skipping INTR*2 saves */
     ir = sie_rd(S_INTRRX1);                             /* 2 SIE round trips per poll */
-#endif
+#ifndef FELUCCA_LOADER
     if (iu & 0x01u) {                                   /* suspend: the bus went idle */
         usb.suspends++;
         usb.suspended = 1;
     }
     if (iu & 0x02u)                                     /* resume */
         usb.suspended = 0;
+#endif
     if (iu & 0x04u) {                                   /* bus reset */
         usb.resets++;
         sie_wr(S_FADDR, 0);
         usb.config = 0;
+#ifndef FELUCCA_LOADER
         usb.suspended = 0;
         mo_r = mo_w;                                    /* nothing stale for the next host */
+#endif
         usb.sx_on = 0;
 #if FELUCCA_OTA
         so_r = so_w;

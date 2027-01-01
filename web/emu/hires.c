@@ -131,7 +131,7 @@ static void hi_stroke(int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint16_t c
 static void hi_glyph(const void *fv, uint32_t ch, int32_t x, int32_t pen, int32_t pos, int32_t y, const uint16_t *rv)
 {
     const aafont_t *f = fv;
-    const aag_t *g;
+    aag_t g0, g1;
     uint32_t k, gi;
     int32_t *q;
     for (k = 0; k < 4u && UF_FACE[0][k] != f; k++)
@@ -141,9 +141,11 @@ static void hi_glyph(const void *fv, uint32_t ch, int32_t x, int32_t pen, int32_
         hi_push(0);
         return;
     }
-    g = &f->g[gi << f->psh];
+    aag_get(f, gi << f->psh, &g0);
+    if (f->psh)
+        aag_get(f, (gi << f->psh) + 1u, &g1);
     q[0] = HO_GLYPH, q[1] = (int32_t)k, q[2] = (int32_t)gi;
-    q[3] = x * 16 + (f->psh && g[1].off != g->off ? pen : pos);
+    q[3] = x * 16 + (f->psh && g1.off != g0.off ? pen : pos);
     q[4] = y + f->asc + cv_oy;
     q[5] = swap16(rv[15]);                          /* (the ramp's last step: the ink) */
     q[6] = cv_cy0, q[7] = cv_cy1, q[8] = ux.light;

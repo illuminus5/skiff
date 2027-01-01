@@ -16,7 +16,7 @@
  *   KNOB 4 past the value's lowest: DELETE ((Skiff U2), was EDIT), OCT+ deletes the record;  OCT- goes HOME
  * Every edit is one undo (SAVE held: ui.c motion_undo_take; a knob turned on is one). Not while a song plays
  * (STOP TO EDIT). The 64 records are shared by all the tracks: AUTOMATION FULL when they are used */
-static int32_t accel(uint32_t role, int32_t s, int32_t range);
+static __attribute__((noinline)) int32_t param_turn_accel(const param_desc_t *d, int32_t v, uint32_t role, int32_t s);
 
 /* id has a row's name on track t: motion records it, and the track's sound has it (DRUM's lane levels on a DRUM
  * track, the engine's own E1..E8 that it labels; not DIGITAL's operators, retired) */
@@ -42,13 +42,13 @@ static void ev_name(const track_t *t, uint32_t id, char *b)
                       id >= P_ITYPE && id <= P_IMIX ? "INS " : "";   /* ((1.3) the INSERT's: INS TYPE, INS DEPTH) */
     if (id >= P_LTUNE0 && id <= P_LDECAY7) {
         str_cpy(b, drum_lane_name(t, (id - P_LTUNE0) % NLANE), 12);
-        str_cpy(b + str_len(b), id < P_LDECAY0 ? " TUNE" : " DCAY", 12 - str_len(b));
+        str_cat(b, id < P_LDECAY0 ? " TUNE" : " DCAY", 12);
         return;
     }
     str_cpy(b, pre, 12);
-    str_cpy(b + str_len(b), id == P_LEVEL ? "LEVEL" : id == P_GLIDE ? "GLIDE" :
-                            id >= P_LN0 && id <= P_LN7 && t->eng_req % NENGINES == ENGI_DRUM ? drum_lane_name(t, id - P_LN0) :
-                            track_desc(t, id)->label, 12 - str_len(b));   /* ((Skiff U4, L9) a lane: the kit's name, CONGA) */
+    str_cat(b, id == P_LEVEL ? "LEVEL" : id == P_GLIDE ? "GLIDE" :
+               id >= P_LN0 && id <= P_LN7 && t->eng_req % NENGINES == ENGI_DRUM ? drum_lane_name(t, id - P_LN0) :
+               track_desc(t, id)->label, 12);   /* ((Skiff U4, L9) a lane: the kit's name, CONGA) */
 }
 /* the next parameter after id in direction dir (+1 / -1) that is free on track t's step (a record there: skipped);
  * id itself when there is none */
@@ -187,15 +187,23 @@ static void ev_knob(uint32_t slot, int32_t s)
             ui.ev_del = 1;
             return;
         }
-        s = accel(EN_K1 + slot, s, d->fmt == F_ENUM ? 0 : d->max - d->min);
+        int16_t nv = (int16_t)param_turn_accel(d, e->value, EN_K1 + slot, s);
         motion_undo_take(t, 0x200u | slot | i << 4);   /* (a knob turned on, this record) */
-        (void)motion_move(t, i, step, id, (int16_t)param_turn(d, e->value, s));
+        (void)motion_move(t, i, step, id, nv);
     }
     motion_undo_done(t);
     ev_follow(i);
 }
 
-static void ev_delete(void);
+static void ev_delete_at(track_t *t, uint32_t ei, uint32_t r)
+{
+    const motion_event_t *e = &motion.event[ei];
+    motion_undo_take(t, 0);
+    motion_delete_event(t, e->place & 63u, MOTION_ID(e));
+    motion_undo_done(t);
+    ui.ev_row = (uint8_t)r;                              /* (ev_row clamps it to the new count) */
+    ui_message("DELETED");
+}
 
 /* OCT+: add a lock on + ADD LOCK, DELETE ((Skiff U2)) the record, else its kind LOCK <-> AUTO */
 static void ev_oct(void)
@@ -211,7 +219,7 @@ static void ev_oct(void)
     }
     if (r < n && ui.ev_del) {                           /* (Skiff U2) DELETE */
         ui.ev_del = 0;
-        ev_delete();
+        ev_delete_at(t, idx[r], r);
         return;
     }
     if (r == n) {
@@ -248,18 +256,11 @@ static void ev_oct(void)
 /* OCT+ on DELETE ((Skiff U2) was EDIT): the record goes (the row below moves up) */
 static void ev_delete(void)
 {
-    track_t *t = TSEL;
     uint8_t idx[MOTION_MAX];
     uint32_t n = ev_rows(idx), r = ev_row(n);
-    const motion_event_t *e;
     if (r == n) {
         ui_message("NOTHING TO DELETE");
         return;
     }
-    e = &motion.event[idx[r]];
-    motion_undo_take(t, 0);
-    motion_delete_event(t, e->place & 63u, MOTION_ID(e));
-    motion_undo_done(t);
-    ui.ev_row = (uint8_t)r;                              /* (ev_row clamps it to the new count) */
-    ui_message("DELETED");
+    ev_delete_at(TSEL, idx[r], r);
 }

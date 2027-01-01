@@ -53,18 +53,7 @@ static const param_desc_t *noise_desc(const track_t *t, uint32_t k)
     return 0;
 }
 
-/* phase increment of pitch p (1/16 semitone) past the table's top, up to one step a sample */
-static uint32_t noise_inc(int32_t p)
-{
-    uint32_t sh = 0, inc;
-    while (p > 2047) {
-        p -= 192;
-        sh++;
-    }
-    inc = pitch_inc((uint32_t)clamp(p, 0, 2047));
-    return sh && inc >= 0x80000000u >> (sh - 1u) ? 0xFFFFFFFFu : inc << sh;
-}
-/* (2.0.2) LFSR: the register steps a sample of pitch p, whole ones back and the fraction in *frac (Q32), at most 32 */
+/* (2.0.2) LFSR / META: the register steps a sample of pitch p, whole ones back and the fraction in *frac (Q32), at most 32 */
 static uint32_t noise_steps(int32_t p, uint32_t *frac)
 {
     uint32_t sh = 0;
@@ -80,9 +69,16 @@ static uint32_t noise_steps(int32_t p, uint32_t *frac)
     return (uint32_t)(inc >> 32);
 }
 
-static uint32_t isqrt32(uint32_t x)
+/* phase increment of pitch p (1/16 semitone) past the table's top, up to one step a sample */
+static inline uint32_t noise_inc(int32_t p)
 {
-    uint32_t r = 0, b = 1u << 30;
+    uint32_t f;
+    return noise_steps(p, &f) ? 0xFFFFFFFFu : f;
+}
+
+static __attribute__((noinline)) uint32_t isqrt32(uint32_t x)
+{
+    uint32_t r = 0, b = 1u << 24;
     while (b > x)
         b >>= 2;
     while (b) {
@@ -117,8 +113,11 @@ static void noise_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const
     int32_t res = p[P_E3], drft = p[P_E6], crsh = mode < NZ_LFSR ? p[P_E7] : 0;
     int32_t ic1 = v->s[0], ic2 = v->s[1], rng = v->s[2], b0 = v->s[4], b1 = v->s[5], b2 = v->s[6], br = v->s[7];
     uint32_t ph = v->ph[0], reg = v->ph[1];         /* state in locals: out[] may alias v->s[] */
-    int32_t drift = (int32_t)v->ph[2], d16 = 0, gain = 32767, gq, colr, cut, k, a1, a2, a3, g, bpg, mix, cf, thr = 0;
+    int32_t drift = (int32_t)v->ph[2], d16 = 0, gain = 32767, gq, colr, cut, k, a1, a2, a3, bpg, mix, cf, thr = 0;
     uint32_t inc = 0, whole = 0, taps = NOISE_TAPS[sel];
+    uint32_t chold = 1u + ((uint32_t)crsh >> 3), csh = ((uint32_t)crsh * 2979u) >> 15;
+    tsvf_t flt;
+    amp_ramp_t amp = amp_ramp_init(m);
     /* drift: a new random target every 0.7..3 s, followed with a 0.7 s lag */
     if (drft) {
         int32_t tg = v->s[3] >> 16, cnt = v->s[3] & 0xFFFF;
@@ -128,7 +127,7 @@ static void noise_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const
             cnt = 1024 + (int32_t)(r & 3071u);
         }
         v->s[3] = (int32_t)((uint32_t)tg << 16 | (uint32_t)cnt);
-        drift += ((tg << 4) - drift) >> 10;           /* Q19 */
+        drift += ((tg * 16) - drift) >> 10;           /* Q19 */
         d16 = ((drift >> 11) * drft * drft) >> 14;    /* up to about +-16 semitones */
         gain = 32767 - ((((32767 - (drift >> 4)) >> 1) * drft) >> 8);   /* down to -6 dB as it falls */
     }
@@ -138,13 +137,11 @@ static void noise_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const
     /* FREQ (+ FLT), key-tracked by TRK around C4, the drift: SVF cutoff units (256 an index, 0.86 st) */
     cut = (p[P_E2] << 8) + m->cutoff + (((m->pitch16 - 60 * 16) * p[P_E4] * 151) >> 10) + ((d16 * 4785) >> 8);
     cut = clamp(cut, 0, 127 << 8);
-    g = SVF_G[cut >> 8];
-    if (cut < (127 << 8))
-        g += ((SVF_G[(cut >> 8) + 1] - g) * (cut & 255)) >> 8;
     k = 8192 - res * 7800 / 127;                      /* damping, Q12: 2.0 .. 0.1 */
-    a1 = (int32_t)((4096u << 13) / (uint32_t)(4096 + ((g * (g + k)) >> 12)));
-    a2 = (a1 * g) >> 12;
-    a3 = (a2 * g) >> 12;
+    tsvf_coef_k(&flt, cut, k);
+    a1 = flt.a1;
+    a2 = flt.a2;
+    a3 = flt.a3;
     bpg = (int32_t)isqrt32((uint32_t)k << 12);        /* band-pass x 1.5 sqrt(damping): its level holds with the Q */
     mix = res * 258;                                  /* low-pass -> band-pass, Q15 */
     {   /* level: make up most of what the filter takes from white noise (less for pink and brown), +12 dB for
@@ -164,13 +161,8 @@ static void noise_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const
         thr = (int32_t)((r * 97391u) >> 16);          /* per 2^16 of a sample: rate * 65536 / FS, Q16 */
     }
     if (mode == NZ_LFSR) {
-        uint32_t mask = taps;                         /* the register's own bits (MODE / LEN changes) */
+        uint32_t mask = (1u << (sel < 2u ? 23u - 3u * sel : 21u - 2u * sel)) - 1u;   /* the register's own bits */
         whole = noise_steps(m->pitch16 + p[P_E7] * 16 + d16, &inc);
-        mask |= mask >> 1;
-        mask |= mask >> 2;
-        mask |= mask >> 4;
-        mask |= mask >> 8;
-        mask |= mask >> 16;
         if (!(reg & mask))                            /* a new note: the register from the note's seed */
             reg = (uint32_t)rng | 1u;
         reg &= mask;
@@ -233,17 +225,17 @@ static void noise_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const
         y = v2 + (((v1 - v2) * (mix >> 3)) >> 12);
         y = soft_knee(((y >> 4) * gq) >> 8, 24000);
         if (mode == NZ_META) {                        /* the knee bends a lopsided tone: a DC blocker, ~14 Hz */
-            reg += (uint32_t)(((y << 8) - (int32_t)reg) >> 9);
+            reg += (uint32_t)(((y * 256) - (int32_t)reg) >> 9);
             y -= (int32_t)reg >> 8;
         }
         if (crsh) {                                   /* hold 1..16 samples, 16 .. 4 bits */
             if ((int32_t)--ph <= 0 || ph > 16u) {
-                ph = 1u + (uint32_t)crsh / 8u;
-                reg = (uint32_t)(y >> (crsh / 11) << (crsh / 11));
+                ph = chold;
+                reg = (uint32_t)((y >> csh) << csh);
             }
             y = (int32_t)reg;
         }
-        out[i] += voice_amp(y, m, i);
+        out[i] += voice_amp_r(y, &amp);
     }
     v->s[0] = ic1;
     v->s[1] = ic2;

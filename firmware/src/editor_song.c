@@ -147,11 +147,7 @@ static int ed_song_handle(uint32_t cmd, const uint8_t *a, uint32_t n)
     ed_b(rc);
     ed_b(launch_mode());
     ed_b(scene_now() < SCENES ? scene_now() : 127u);
-    for (k = 0, r = 0; k < SCENES; k++)
-        r |= (uint32_t)scene_used(k) << k;
-    ed_b(r & 127u);
-    ed_b(r >> 7 & 127u);
-    ed_b(r >> 14 & 3u);
+    ed_u7(lists.scene[48] | (uint32_t)lists.scene[49] << 8, 3u);
     for (k = 0; k < NTRK; k++) {
         ed_b(trk[k].p[P_MUTE] != 0);
         ed_b(mute_arm[k]);

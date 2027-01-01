@@ -25,6 +25,7 @@ typedef struct { uint16_t pc; uint8_t lo, hi, last, root, held; } fol_src_t;
 static fol_src_t fol_src[NTRK] __attribute__((section(".pool")));
 /* per follower, per note played: the note it sounds + 1 (0: none kept, as played) */
 static uint8_t fol_map[NTRK][128] __attribute__((section(".pool")));
+static uint32_t fol_used[NTRK][4] __attribute__((section(".pool")));   /* bit n: fol_map[k][n] may be non-zero */
 
 /* the root of the pitch classes pc, lo its lowest note: the one with a fifth above it wins, then one with a third,
  * then a flat fifth; on a tie the first from the lowest note up */
@@ -152,12 +153,15 @@ static uint32_t fol_note(const track_t *t, uint32_t note)
  * again while what it sounded is elsewhere now: that ends first (unless another note of the track sounds it) */
 static __attribute__((noinline)) uint32_t fol_on(track_t *t, uint32_t note)
 {
-    uint8_t *m = fol_map[trk_index(t)];
-    uint32_t x = fol_note(t, note & 127u);
-    if (m[note & 127u] && m[note & 127u] != x + 1u)
+    uint32_t k = trk_index(t), n = note & 127u;
+    uint8_t *m = fol_map[k];
+    uint32_t x = fol_note(t, n);
+    if (m[n] && m[n] != x + 1u)
         trk_note_off(t, note);
-    if (t->p[P_FOLLOW] || m[note & 127u])
-        m[note & 127u] = (uint8_t)(x + 1u);
+    if (t->p[P_FOLLOW] || m[n]) {
+        m[n] = (uint8_t)(x + 1u);
+        fol_used[k][n >> 5] |= 1u << (n & 31u);
+    }
     return x;
 }
 
@@ -165,22 +169,38 @@ static __attribute__((noinline)) uint32_t fol_on(track_t *t, uint32_t note)
  * while another note of the track sounds it too (FIT: two onto one), which ends it */
 static __attribute__((noinline)) uint32_t fol_off(track_t *t, uint32_t note)
 {
-    uint8_t *m = fol_map[trk_index(t)];
-    uint32_t o = m[note & 127u], i;
+    uint32_t k = trk_index(t), n = note & 127u;
+    uint8_t *m = fol_map[k];
+    uint32_t o = m[n], w;
     if (!o)
         return note;
-    m[note & 127u] = 0;
-    for (i = 0; i < 128u; i++)
-        if (m[i] == o)
-            return 255u;
+    m[n] = 0;
+    fol_used[k][n >> 5] &= ~(1u << (n & 31u));
+    if (!(fol_used[k][0] | fol_used[k][1] | fol_used[k][2] | fol_used[k][3]))
+        return o - 1u;
+    for (w = 0; w < 4u; w++) {
+        uint32_t mask = fol_used[k][w];
+        while (mask) {
+            uint32_t b = (uint32_t)__builtin_ctz(mask), v = m[(w << 5) | b];
+            if (!v)
+                fol_used[k][w] &= ~(1u << b);           /* (self-heal if fol_map was zeroed directly in a test) */
+            else if (v == o)
+                return 255u;
+            mask &= mask - 1u;
+        }
+    }
     return o - 1u;
 }
 
 /* (voice.c trk_all_off) track t lets go of everything: nothing kept, and no chord to lead with */
 static __attribute__((noinline)) void fol_drop(const track_t *t)
 {
-    memset(fol_map[trk_index(t)], 0, sizeof fol_map[0]);
-    memset(&fol_src[trk_index(t)], 0, sizeof fol_src[0]);
+    uint32_t k = trk_index(t);
+    if (fol_used[k][0] | fol_used[k][1] | fol_used[k][2] | fol_used[k][3]) {
+        memset(fol_map[k], 0, sizeof fol_map[0]);
+        memset(fol_used[k], 0, sizeof fol_used[0]);
+    }
+    memset(&fol_src[k], 0, sizeof fol_src[0]);
 }
 
 /* the order the tracks tick in, 4 bits each from bit 0: the ones another track follows first (on one step their

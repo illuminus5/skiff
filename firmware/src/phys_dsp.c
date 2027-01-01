@@ -182,7 +182,11 @@ static void px_csvf_coef(px_csvf_t *c, uint32_t f, int32_t res, int32_t pre_driv
     uint32_t a = fc >> 1 > 0x40000000u ? 0x40000000u : fc >> 1;   /* min(0.25, fc / (2 sr)) */
     int32_t fr = px_sin(a >> 1) << 1;                    /* 2 sin(pi a), Q30 */
     int32_t r4 = 0, d1, d2;
-    if (res > 0) {                                       /* res^0.25 = sqrt(sqrt(res)) */
+    if (res == 65536)                                    /* res^0.25 = sqrt(sqrt(res)) */
+        r4 = 65536;
+    else if (res == 32768)
+        r4 = 55108;
+    else if (res > 0) {
         r4 = (int32_t)px_isqrt64((uint64_t)res << 16);   /* Q16 */
         r4 = (int32_t)px_isqrt64((uint64_t)r4 << 16);
     }
@@ -454,10 +458,9 @@ static void px_modal_run(const px_modal_blk_t *B, px_modal_t *M, int32_t *out, i
 }
 
 /* ------------------------------------------------------------ String --- */
+/* Skiff: STRNG supplies its dispersion line separately. SYMP uses that storage for its sympathetic strings. */
 typedef struct {
     int32_t line[PX_LINE];                               /* DelayLine<1024> (here 512), Q20 */
-    int32_t sline[PX_SLINE];                             /* the dispersion all-pass line */
-    uint32_t wp, swp;
     int32_t disp, bridge;                                /* dispersion noise, curved bridge (Q20) */
     int32_t dc_x, dc_y, dc_e;                            /* DcBlock (+ its rounding error) */
     int32_t lp;                                          /* OnePole damping filter */
@@ -466,9 +469,10 @@ typedef struct {
     int32_t out0, out1;                                  /* the last two outputs */
     px_csvf_st_t ex;                                     /* exciter Svf */
     px_csvf_t exc;
-    uint32_t bk, bn, bd;                                 /* burst: sample, length (a period), comb delay */
+    uint32_t bk;                                         /* burst: sample counter */
     uint32_t nz_a, nz_b;                                 /* burst noise, and the same noise bd samples later */
     uint32_t rng;
+    uint16_t wp, swp, bn, bd;                            /* write indices; burst length (a period), comb delay */
     uint8_t trig;
 } px_string_t;
 
@@ -499,9 +503,10 @@ static __attribute__((noinline)) void px_string_block(px_string_blk_t *B, px_str
     int32_t b = brightness + px_m(accent >> 2, 65536 - brightness, 16);
     int32_t d = damping + px_m(accent >> 2, 65536 - damping, 16);
     int32_t nl, dcut, sp, sc, x;
-    uint32_t f = f0 > 0x40000000u ? 0x40000000u : f0, delay, df, ratio;
+    uint32_t f = f0 > 0x40000000u ? 0x40000000u : f0, per, delay, df, ratio, edcut;
     if (f < 65536u)                                      /* 0.67 Hz */
         f = 65536u;
+    per = px_period(f);
     /* StringVoice::SetStructure: the non-linearity, < 0 curved bridge, > 0 dispersion */
     nl = structure < 15729 ? (int32_t)(((int64_t)(structure - 15729) * 273024) >> 16)
          : structure > 17039 ? (int32_t)(((int64_t)(structure - 17039) * 88562) >> 16) : 0;
@@ -512,10 +517,9 @@ static __attribute__((noinline)) void px_string_block(px_string_blk_t *B, px_str
         uint64_t c = ((uint64_t)f * 4u * px_exp2(oct)) >> 16;
         px_csvf_coef(&S->exc, c > 2143260078u ? 2143260078u : (uint32_t)c, bow ? 65536 : 32768, 32768);
         if (S->trig) {                                   /* a burst one period long */
-            uint32_t per = px_period(f);
             S->bk = 0;
-            S->bn = per >> 16;
-            S->bd = (uint32_t)(((uint64_t)per * (uint32_t)pos) >> 33);   /* pos / 2 of a period */
+            S->bn = (uint16_t)(per >> 16);
+            S->bd = (uint16_t)(((uint64_t)per * (uint32_t)pos) >> 33);   /* pos / 2 of a period */
             S->nz_a = S->nz_b = px_rand(&S->rng) | 1u;
             S->trig = 0;
         }
@@ -534,7 +538,7 @@ static __attribute__((noinline)) void px_string_block(px_string_blk_t *B, px_str
     B->curved = nl < 0;
     if (nl < 0)
         nl = -nl;
-    delay = px_period(f);
+    delay = per;
     if (delay > (uint32_t)(PX_LINE - 4) << 16)
         delay = (uint32_t)(PX_LINE - 4) << 16;
     if (delay < 4u << 16)
@@ -547,8 +551,9 @@ static __attribute__((noinline)) void px_string_block(px_string_blk_t *B, px_str
     dcut = 786432 + px_m(px_m(d, d, 16), 3932160, 16) + b * 24;   /* 12 + 60 d^2 + 24 b semitones, Q16 */
     if (dcut > 84 << 16)
         dcut = 84 << 16;
+    edcut = px_exp2(dcut / 12);
     {
-        uint64_t x64 = ((uint64_t)f * px_exp2(dcut / 12)) >> 16;
+        uint64_t x64 = ((uint64_t)f * edcut) >> 16;
         df = x64 > 2143260078u ? 2143260078u : (uint32_t)x64;
     }
     if (d >= 62259) {                                    /* crossfade to infinite decay */
@@ -556,6 +561,7 @@ static __attribute__((noinline)) void px_string_block(px_string_blk_t *B, px_str
         b += px_m(ti, 65536 - b, 16);
         df += (uint32_t)(((uint64_t)(2147054347u - df) * (uint32_t)ti) >> 16);
         dcut += px_m(ti, (128 << 16) - dcut, 16);
+        edcut = px_exp2(dcut / 12);
     }
     if (B->src_ratio < 1 << 30) {                        /* resampled: the filter runs once per string step */
         uint64_t x64 = ((uint64_t)df << 30) / (uint32_t)B->src_ratio;
@@ -568,7 +574,7 @@ static __attribute__((noinline)) void px_string_block(px_string_blk_t *B, px_str
         B->G = (int32_t)(((int64_t)s << 30) / (s + c));
     }
     /* damping compensation 1 - 2 atan(1 / ratio) / 2 pi, ratio = 2^(dcut / 12) >= 2 */
-    x = (int32_t)(((uint64_t)1 << 46) / px_exp2(dcut / 12));   /* 1 / ratio, Q30 */
+    x = (int32_t)(((uint64_t)1 << 46) / edcut);          /* 1 / ratio, Q30 */
     B->comp = (1 << 30) - px_m(px_atan(x), 341782638, 30);    /* * 1 / pi */
     sp = px_m(px_m(nl, 131072 - nl, 16), 14746, 16);     /* nl (2 - nl) 0.225, Q16 */
     sc = (int32_t)(((uint64_t)delay * 238) >> 16);       /* 160 / sr * delay, Q16 */
@@ -631,10 +637,10 @@ static void px_string_excite(const px_string_blk_t *B, px_string_t *S, int32_t *
 }
 
 /* the string over n samples, excited by in[] (Q20): out[] */
-static void px_string_run(const px_string_blk_t *B, px_string_t *S, const int32_t *in, int32_t *out, uint32_t n)
+static void px_string_run(const px_string_blk_t *B, px_string_t *S, int32_t *sline, const int32_t *in, int32_t *out, uint32_t n)
 {
     uint32_t i, wp = S->wp, swp = S->swp, rs = S->rng;
-    uint32_t src = S->src;
+    uint32_t src = S->src, dl0 = (uint32_t)(((uint64_t)B->delay * (uint32_t)B->comp) >> 30);
     int32_t o0 = S->out0, o1 = S->out1, lp = S->lp, disp = S->disp, bridge = S->bridge;
     int32_t dcx = S->dc_x, dcy = S->dc_y, dce = S->dc_e, ein = S->ein;
     for (i = 0; i < n; i++) {
@@ -642,7 +648,7 @@ static void px_string_run(const px_string_blk_t *B, px_string_t *S, const int32_
         /* the string */
         src += (uint32_t)B->src_ratio;
         if (src > 1u << 30) {
-            uint32_t dl = (uint32_t)(((uint64_t)B->delay * (uint32_t)B->comp) >> 30);
+            uint32_t dl = dl0;
             int32_t s;
             src -= 1u << 30;
             if (!B->curved) {
@@ -652,13 +658,13 @@ static void px_string_run(const px_string_blk_t *B, px_string_t *S, const int32_
                 {
                     uint32_t ap = (uint32_t)(((uint64_t)dl * (uint32_t)B->m_ap) >> 30);
                     uint32_t mn = (uint32_t)(((uint64_t)dl * (uint32_t)B->m_main) >> 30);
-                    if (ap >= 4u << 16 && mn >= 4u << 16) {
+                    if (sline && ap >= 4u << 16 && mn >= 4u << 16) {
                         uint32_t t = wp + (mn >> 16);
                         int32_t a = S->line[t & PX_LMASK], bb = S->line[(t + 1u) & PX_LMASK], rd, w;
                         s = a + px_m(bb - a, (int32_t)(mn & 0xFFFF), 16);
-                        rd = S->sline[(swp + (ap >> 16)) & PX_SMASK];   /* DelayLine::Allpass */
+                        rd = sline[(swp + (ap >> 16)) & PX_SMASK];   /* DelayLine::Allpass */
                         w = s + px_m(B->ap_gain, rd, 30);
-                        S->sline[swp] = w;
+                        sline[swp] = w;
                         swp = (swp - 1u) & PX_SMASK;
                         s = rd - px_m(w, B->ap_gain, 30);
                     } else {
@@ -695,8 +701,8 @@ static void px_string_run(const px_string_blk_t *B, px_string_t *S, const int32_
         }
         out[i] = o1 + px_m(o0 - o1, (int32_t)src, 30);            /* CrossFade, linear */
     }
-    S->wp = wp;
-    S->swp = swp;
+    S->wp = (uint16_t)wp;
+    S->swp = (uint16_t)swp;
     S->rng = rs;
     S->src = src;
     S->out0 = o0;

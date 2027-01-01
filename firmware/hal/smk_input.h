@@ -43,6 +43,7 @@
 #ifndef FM1_INPUT_IDLE
 #define FM1_INPUT_IDLE() ((void)0)
 #endif
+static inline void smk__barrier(void) { __asm__ volatile("" ::: "memory"); } /* as core.h RING_PUBLISH() */
 
 #define SMK_SPI2_CON (*(volatile uint32_t *)0x11E00u)
 #define SMK_SPI2_BAUD (*(volatile uint32_t *)0x11E04u)
@@ -68,7 +69,7 @@ enum { FM1_BTN_OCT_DOWN = 4, FM1_BTN_OCT_UP = 5 };
 
 /* ---------------------------------------------------------------- tables --- */
 /* 595 word per column: active-low one-hot select (stock table) */
-#define SMK_COLW(c) (~((c) < 8u ? 0x01000000u << (c) : 0x00010000u << ((c) - 8u)))
+#define SMK_COLW(c) (~(1u << (((c) ^ 8u) + 16u)))
 /* keybed key k: (first contact, second contact) matrix codes, col << 4 | row (stock table) */
 static const uint8_t SMK_KEYC[FM1_NKEY][2] = {
     {0x10, 0x52}, {0x20, 0x72}, {0x30, 0x92}, {0x40, 0xb2}, {0x50, 0xd2}, {0x60, 0xf2}, {0x70, 0xe2},
@@ -103,42 +104,52 @@ static uint16_t smk_trim_pad[SMK_NPAD][5], smk_trim_key[FM1_NKEY][5];
 /* ------------------------------------------------------------------ state --- */
 static volatile struct {
     uint32_t notes;              /* bit n = note key n (0 = F3 .. 26 = G5): keybed keys 5..31 | the pads */
-    uint32_t knotes, pnotes;     /* (the two sources of notes: keybed keys 5..31, pads as white keys) */
     uint32_t buttons;            /* debounced: bit i = button i (0..17) */
     uint32_t pressed, released;  /* button edges since the last fm1_input_edges() */
     uint32_t notes_pressed;      /* note-key press edges since the last fm1_input_note_edges() */
     uint32_t virt, vtap, vack;   /* ((2.2) MENU > MIDI > REMOTE's buttons: fm1_input.h) */
-    uint64_t keys;               /* all 37 keybed keys: bit k = key k (0 = lowest C) */
     uint8_t key_vel[FM1_NKEY];   /* MIDI velocity 1..127 of each key's last press (a pad: its white key's) */
+    int16_t enc_steps[FM1_NENC]; /* + = B leads */
+    uint16_t pad_base[SMK_NPAD];
+    uint8_t pad_st[SMK_NPAD];    /* 0 idle, 1..SMK_PAD_PEAKN collecting the peak, 0x80 on */
+    uint8_t fader[4];            /* 0..127 */
+    uint16_t wheel[2], pedal, batt;   /* raw 0..1023 (mux C addresses 4, 5, 6, 7) */
+#if FELUCCA_CDC
+    uint16_t pad_raw[SMK_NPAD];  /* (debug: console `smk`) */
+    uint16_t fad_raw[4];         /* (debug: the last raw fader readings) */
+    uint32_t adc_ok, adc_miss;   /* (debug: conversions read / not finished within a tick) */
+#endif
+    uint32_t frames;
+} fm1_in;
+
+/* ISR-private scan state (TIMER5 only; non-volatile) */
+static struct {
+    uint32_t knotes, pnotes;     /* (the two sources of notes: keybed keys 5..31, pads as white keys) */
     uint8_t raw[FM1_NCOL];       /* last frame, rows packed, 1 = closed */
     uint8_t cnt[FM1_NBTN];       /* button debounce */
-    uint8_t ks_last[FM1_NKEY], ks_stab[FM1_NKEY], ks_rel[FM1_NKEY];
+    uint8_t ks_stab[FM1_NKEY], ks_rel[FM1_NKEY];
     uint32_t ks_t1[FM1_NKEY];    /* fm1_ticks() when contact 1 closed */
     uint8_t enc_prev[FM1_NENC], enc_last[FM1_NENC];
     uint8_t enc_rest[FM1_NENC];  /* the detent state (0..3) */
     uint16_t enc_still[FM1_NENC]; /* frames since the last state change */
     int8_t enc_sub[FM1_NENC];    /* net transitions since the last rest state */
-    int16_t enc_steps[FM1_NENC]; /* + = B leads */
     int8_t enc_dir[FM1_NENC];    /* the last click's direction, and its frame */
     uint32_t enc_dfr[FM1_NENC];
-    uint16_t pad_raw[SMK_NPAD], pad_base[SMK_NPAD], pad_peak[SMK_NPAD];
-    uint8_t pad_st[SMK_NPAD];    /* 0 idle, 1..SMK_PAD_PEAKN collecting the peak, 0x80 on */
+    uint16_t pad_peak[SMK_NPAD];
     uint8_t pad_low[SMK_NPAD];
-    uint8_t pad_press[SMK_NPAD]; /* pressure 0..127 while on */
     uint16_t fad_acc[4];         /* faders: 0..1023 IIR */
-    uint8_t fader[4];            /* 0..127 */
-    uint16_t wheel[2], pedal, batt;   /* raw 0..1023 (mux C addresses 4, 5, 6, 7) */
-    uint16_t fad_raw[4];         /* (debug: the last raw fader readings) */
     uint16_t fad_hist[4][2];     /* the two readings before: a median of 3 drops a lone spike */
-    uint32_t adc_ok, adc_miss;   /* (debug: conversions read / not finished within a tick) */
-    uint32_t frames;
-} fm1_in;
+    uint32_t btn_virt;           /* last virtual-button mask seen by smk__buttons */
+    uint8_t row_diff;            /* rows changed since last frame */
+    uint8_t key_pend, btn_pend, enc_pend;
+} smk_sc;
 
 
 static uint8_t fm1_led[SMK_NLED];     /* 1 = lit (button LED i = button i) */
-static volatile uint32_t smk_ledw[2]; /* per LED group: 0xFFFF0000 | low half (LED lines active low) */
-static volatile uint32_t smk_muxw = 0xFFFFFFC7u;  /* AND masks over the whole 32-bit word: only the low half */
-static uint8_t smk_col, smk_grp, smk_slot, smk_adc_slot = 0xFF;
+static volatile uint8_t smk_led_dirty;
+static uint32_t smk_ledw[2];          /* per LED group: 0xFFFF0000 | low half (LED lines active low) */
+static uint32_t smk_muxw = 0xFFFFFFC7u;  /* AND masks over the whole 32-bit word: only the low half */
+static uint8_t smk_col, smk_grp, smk_slot, smk_adc_slot = 0xFF;   /* slot packed as (addr << 2) | ch */
 
 /* ------------------------------------------------------------------ pins --- */
 static void smk__pin_in_pu(uint32_t port, uint32_t m)
@@ -198,8 +209,8 @@ FM1_INLINE void smk__latch(void)
     FM1_PR(FM1_PA, FM1_OUT) &= ~(1u << 1);
 }
 
-/* analog slot s (0..23): mux address s / 3, channel {A, B, C}[s % 3] */
-FM1_INLINE uint32_t smk__slot_addr(uint32_t s) { return s / 3u; }
+/* analog slot s packed as (addr << 2) | ch: addr 0..7, ch 0..2 ({A, B, C}) */
+FM1_INLINE uint32_t smk__slot_addr(uint32_t s) { return s >> 2; }
 
 /* -------------------------------------------------------------- velocity --- */
 static uint32_t smk_curve(const uint16_t *t, uint32_t x)   /* stock curve: 5 points -> 1..1023 */
@@ -274,15 +285,18 @@ static void fm1_input_init(void)
     SMK_SPI2_BAUD = 5u;
     SMK_SPI2_CON |= 1u;
     for (i = 0; i < FM1_NENC; i++)
-        fm1_in.enc_prev[i] = fm1_in.enc_last[i] = 0xFF;            /* seeded by the first frame */
+        smk_sc.enc_prev[i] = smk_sc.enc_last[i] = 0xFF;            /* seeded by the first frame */
     for (i = 0; i < SMK_NPAD; i++)
         fm1_in.pad_base[i] = 100u;                               /* (stock init) */
+    smk_sc.row_diff = 0xFFu;
+    smk_sc.enc_pend = 1;
+    smk_led_dirty = 1;
     smk_col = 0;
     smk__shift(0);                                               /* the first word: latched on the first tick */
 }
 
 /* ------------------------------------------------------------------ frame --- */
-FM1_INLINE uint32_t smk__closed(uint32_t code) { return (fm1_in.raw[code >> 4] >> (code & 15u)) & 1u; }
+FM1_INLINE uint32_t smk__closed(uint32_t code) { return (smk_sc.raw[code >> 4] >> (code & 15u)) & 1u; }
 
 static void smk__extq(uint32_t k, uint32_t vel)
 {
@@ -300,68 +314,70 @@ static void smk__key_event(uint32_t k, uint32_t vel)     /* vel 0 = release */
     if (k >= SMK_KEY_F3 && k < SMK_KEY_F3 + 27u) {
         uint32_t bit = 1u << (k - SMK_KEY_F3);
         if (vel) {
-            fm1_in.knotes |= bit;
+            smk_sc.knotes |= bit;
             fm1_in.notes_pressed |= bit;
         } else {
-            fm1_in.knotes &= ~bit;
+            smk_sc.knotes &= ~bit;
         }
-        fm1_in.notes = fm1_in.knotes | fm1_in.pnotes;
+        fm1_in.notes = smk_sc.knotes | smk_sc.pnotes;
     } else {
         smk__extq(k, vel);
     }
-    if (vel)
-        fm1_in.keys |= (uint64_t)1u << k;
-    else
-        fm1_in.keys &= ~((uint64_t)1u << k);
 }
 
 static void smk__keys(uint32_t now)
 {
-    uint32_t k;
+    uint32_t k, pend = 0;
     for (k = 0; k < FM1_NKEY; k++) {
-        uint32_t s = smk__closed(SMK_KEYC[k][0]) | smk__closed(SMK_KEYC[k][1]) << 1, st = fm1_in.ks_stab[k];
+        uint32_t s = smk__closed(SMK_KEYC[k][0]) | smk__closed(SMK_KEYC[k][1]) << 1, st = smk_sc.ks_stab[k];
         if (s == 2u)                                      /* contact 2 without 1: treat as 1 then 2 */
             s = 3u;
         if (s == st) {
-            fm1_in.ks_rel[k] = 0;
+            smk_sc.ks_rel[k] = 0;
             continue;
         }
         if (s == 0u) {                                    /* contact 1 open: a release after a few frames */
-            if (++fm1_in.ks_rel[k] < SMK_KEY_REL)
+            if (++smk_sc.ks_rel[k] < SMK_KEY_REL) {
+                pend = 1;
                 continue;
-            fm1_in.ks_rel[k] = 0;
-            fm1_in.ks_stab[k] = 0;
+            }
+            smk_sc.ks_rel[k] = 0;
+            smk_sc.ks_stab[k] = 0;
             if (st == 3u)
                 smk__key_event(k, 0);
             continue;
         }
-        fm1_in.ks_rel[k] = 0;
+        smk_sc.ks_rel[k] = 0;
         if (st == 0u)
-            fm1_in.ks_t1[k] = now;                        /* contact 1 made (or both in one frame) */
+            smk_sc.ks_t1[k] = now;                        /* contact 1 made (or both in one frame) */
         if (s == 3u && st != 3u) {                        /* contact 2 made: the note, timed from contact 1 */
-            uint32_t T = 10u + (now - fm1_in.ks_t1[k]) / (100u * FM1_TICKS_PER_US);   /* stock 0.1 ms frames */
+            uint32_t T = 10u + (now - smk_sc.ks_t1[k]) / (100u * FM1_TICKS_PER_US);   /* stock 0.1 ms frames */
             uint32_t x = T <= 0x3FEu ? 0x3FFu - T : 1u;
             smk__key_event(k, smk_vel7(smk_curve(smk_trim_key[k], x)));
         }
         if (s == 1u && st == 3u)                          /* 3 -> 1: still down */
             continue;
-        fm1_in.ks_stab[k] = (uint8_t)s;
+        smk_sc.ks_stab[k] = (uint8_t)s;
     }
+    smk_sc.key_pend = (uint8_t)pend;
 }
 
-static void smk__buttons(void)
+static void smk__buttons(uint32_t bv)
 {
-    uint32_t i;
+    uint32_t i, pend = 0;
+    smk_sc.btn_virt = bv;
     for (i = 0; i < FM1_NBTN; i++) {
         uint32_t closed = smk__closed(SMK_BTNC[i]), bit = 1u << i, on = (fm1_in.buttons & bit) != 0u;
-        volatile uint8_t *c = &fm1_in.cnt[i];
-        closed |= ((fm1_in.virt | (fm1_in.vtap ^ fm1_in.vack)) >> i) & 1u;   /* ((2.2) REMOTE's: fm1_input.h) */
+        uint8_t *c = &smk_sc.cnt[i];
+        closed |= (bv >> i) & 1u;                  /* ((2.2) REMOTE's: fm1_input.h) */
         if (closed == on) {
             *c = 0;
             continue;
         }
-        if (++*c < (on ? SMK_DEB_RELEASE : SMK_DEB_PRESS))
+        if (++*c < (on ? SMK_DEB_RELEASE : SMK_DEB_PRESS)) {
+            pend = 1;
             continue;
+        }
         *c = 0;
         fm1_in.buttons ^= bit;
         if (!on) {
@@ -370,73 +386,83 @@ static void smk__buttons(void)
         } else
             fm1_in.released |= bit;
     }
+    smk_sc.btn_pend = (uint8_t)pend;
 }
 
 static void smk__encoders(void)                    /* (Skiff) fm1_input.h fm1__frame's decoder, see the top */
 {
-    uint32_t e;
+    uint32_t e, pend = 0;
     for (e = 0; e < FM1_NENC; e++) {
         uint32_t cur = smk__closed(SMK_ENCC[e][0]) << 1 | smk__closed(SMK_ENCC[e][1]), idx;
-        volatile int8_t *sub = &fm1_in.enc_sub[e];
-        if (cur != fm1_in.enc_last[e]) {           /* (no 2-sample filter: every frame's state counts) */
-            fm1_in.enc_last[e] = (uint8_t)cur;
-            fm1_in.enc_still[e] = 0;
+        int8_t *sub = &smk_sc.enc_sub[e];
+        if (cur != smk_sc.enc_last[e]) {           /* (no 2-sample filter: every frame's state counts) */
+            smk_sc.enc_last[e] = (uint8_t)cur;
+            smk_sc.enc_still[e] = 0;
         }
-        if (fm1_in.enc_prev[e] == 0xFF) {          /* first frame: the knob rests here */
-            fm1_in.enc_prev[e] = (uint8_t)cur;
-            fm1_in.enc_rest[e] = (uint8_t)cur;
+        if (smk_sc.enc_prev[e] == 0xFF) {          /* first frame: the knob rests here */
+            smk_sc.enc_prev[e] = (uint8_t)cur;
+            smk_sc.enc_rest[e] = (uint8_t)cur;
         }
-        if (fm1_in.enc_still[e] < 0xFFFFu && ++fm1_in.enc_still[e] == SMK_REST_FRAMES &&
-            cur != fm1_in.enc_rest[e]) {           /* parked off the detent state (held at power-on): the detent */
-            fm1_in.enc_rest[e] = (uint8_t)cur;
+        if (smk_sc.enc_still[e] < 0xFFFFu && ++smk_sc.enc_still[e] == SMK_REST_FRAMES &&
+            cur != smk_sc.enc_rest[e]) {           /* parked off the detent state (held at power-on): the detent */
+            smk_sc.enc_rest[e] = (uint8_t)cur;
             *sub = 0;
         }
-        if (cur == fm1_in.enc_prev[e])
+        pend |= cur != smk_sc.enc_rest[e];
+        if (cur == smk_sc.enc_prev[e])
             continue;
-        idx = (uint32_t)fm1_in.enc_prev[e] << 2 | cur;
+        idx = (uint32_t)smk_sc.enc_prev[e] << 2 | cur;
         if ((0x4182u >> idx) & 1u)                 /* (A << 1 | B: B leads) */
             (*sub)++;
         else if ((0x2814u >> idx) & 1u)
             (*sub)--;
         else {                                     /* two states in one frame: the way it was going */
             int32_t d = *sub > 0 ? 1 : *sub < 0 ? -1 :
-                        (uint32_t)(fm1_in.frames - fm1_in.enc_dfr[e]) <= SMK_ENC_GO ? fm1_in.enc_dir[e] : 0;
+                        (uint32_t)(fm1_in.frames - smk_sc.enc_dfr[e]) <= SMK_ENC_GO ? smk_sc.enc_dir[e] : 0;
             *sub = (int8_t)(*sub + 2 * d);
         }
-        fm1_in.enc_prev[e] = (uint8_t)cur;
+        smk_sc.enc_prev[e] = (uint8_t)cur;
         if (*sub > 100 || *sub < -100)
             *sub = 0;
-        if (cur == fm1_in.enc_rest[e]) {          /* back on the detent: whole cycles, a lost transition or two */
+        if (cur == smk_sc.enc_rest[e]) {          /* back on the detent: whole cycles, a lost transition or two */
             int32_t n = *sub < 0 ? -*sub : *sub;   /* forgiven (one click = 4 transitions) */
-            n = n >= 2 ? (n + 2) / 4 : 0;
+            n = n >= 2 ? (int32_t)((uint32_t)(n + 2) >> 2) : 0;
             fm1_in.enc_steps[e] = (int16_t)(fm1_in.enc_steps[e] + (*sub < 0 ? -n : n));
             if (n) {
-                fm1_in.enc_dir[e] = (int8_t)(*sub < 0 ? -1 : 1);
-                fm1_in.enc_dfr[e] = fm1_in.frames;
+                smk_sc.enc_dir[e] = (int8_t)(*sub < 0 ? -1 : 1);
+                smk_sc.enc_dfr[e] = fm1_in.frames;
             }
             *sub = 0;
         }
     }
+    smk_sc.enc_pend = (uint8_t)pend;
 }
 
 static void smk__leds(void)                        /* the next frame shows the other group */
 {
-    uint32_t g, i, w[2] = {0xFFFFu, 0xFFFFu};
-    for (i = 0; i < SMK_NLED; i++)
-        if (fm1_led[i])
-            w[SMK_LEDC[i] >> 4] &= ~(1u << (SMK_LEDC[i] & 15u));
-    smk_ledw[0] = 0xFFFF0000u | w[0] | 0x38u;       /* (bits 3..5: the mux address, ANDed in) */
-    smk_ledw[1] = 0xFFFF0000u | w[1] | 0x38u;
-    g = smk_grp ^ 1u;
-    smk_grp = (uint8_t)g;
+    if (smk_led_dirty) {
+        uint32_t i, w[2] = {0xFFFFu, 0xFFFFu};
+        smk_led_dirty = 0;
+        smk__barrier();
+        for (i = 0; i < SMK_NLED; i++)
+            if (fm1_led[i])
+                w[SMK_LEDC[i] >> 4] &= ~(1u << (SMK_LEDC[i] & 15u));
+        smk_ledw[0] = 0xFFFF0000u | w[0] | 0x38u;  /* (bits 3..5: the mux address, ANDed in) */
+        smk_ledw[1] = 0xFFFF0000u | w[1] | 0x38u;
+    }
+    smk_grp ^= 1u;
 }
 
-static void fm1__frame(void)
+static __attribute__((noinline)) void fm1__frame(void)
 {
-    uint32_t now = fm1_ticks();
-    smk__keys(now);
-    smk__buttons();
-    smk__encoders();
+    uint32_t diff = smk_sc.row_diff, bv = fm1_in.virt | (fm1_in.vtap ^ fm1_in.vack);
+    smk_sc.row_diff = 0;
+    if ((diff & 0x1Fu) || smk_sc.key_pend)
+        smk__keys(fm1_ticks());
+    if ((diff & 0x60u) || smk_sc.btn_pend || bv != smk_sc.btn_virt)
+        smk__buttons(bv);
+    if ((diff & 0x80u) || smk_sc.enc_pend)
+        smk__encoders();
     smk__leds();
     fm1_in.frames++;
 }
@@ -464,22 +490,24 @@ static void smk__padq(uint32_t pad, uint32_t vel)     /* a pad hit (vel) or rele
     bit = 1u << n;
     if (vel) {
         fm1_in.key_vel[SMK_KEY_F3 + n] = (uint8_t)vel;
-        fm1_in.pnotes |= bit;
+        smk_sc.pnotes |= bit;
         fm1_in.notes_pressed |= bit;
     } else {
-        fm1_in.pnotes &= ~bit;
+        smk_sc.pnotes &= ~bit;
     }
-    fm1_in.notes = fm1_in.knotes | fm1_in.pnotes;
+    fm1_in.notes = smk_sc.knotes | smk_sc.pnotes;
 }
 
 static void smk__pad(uint32_t p, uint32_t raw)
 {
     uint32_t base = fm1_in.pad_base[p], st = fm1_in.pad_st[p];
+#if FELUCCA_CDC
     fm1_in.pad_raw[p] = (uint16_t)raw;
+#endif
     if (st == 0u) {
         if (raw > base + SMK_PAD_ON) {
             fm1_in.pad_st[p] = 1;
-            fm1_in.pad_peak[p] = (uint16_t)raw;
+            smk_sc.pad_peak[p] = (uint16_t)raw;
         } else if (base > raw) {
             fm1_in.pad_base[p] = (uint16_t)(base - 1u);     /* the baseline follows (stock) */
         } else if (base < smk_trim_pad[p][0]) {
@@ -488,53 +516,54 @@ static void smk__pad(uint32_t p, uint32_t raw)
         return;
     }
     if (st < 0x80u) {                                       /* the peak of the first samples */
-        if (raw > fm1_in.pad_peak[p])
-            fm1_in.pad_peak[p] = (uint16_t)raw;
+        if (raw > smk_sc.pad_peak[p])
+            smk_sc.pad_peak[p] = (uint16_t)raw;
         if (++st < SMK_PAD_PEAKN) {
             fm1_in.pad_st[p] = (uint8_t)st;
             return;
         }
         fm1_in.pad_st[p] = 0x80;
-        fm1_in.pad_low[p] = 0;
-        smk__padq(p, smk_vel7(smk_curve(smk_trim_pad[p], fm1_in.pad_peak[p])));
+        smk_sc.pad_low[p] = 0;
+        smk__padq(p, smk_vel7(smk_curve(smk_trim_pad[p], smk_sc.pad_peak[p])));
         return;
     }
-    fm1_in.pad_press[p] = (uint8_t)(raw <= 0x200u ? raw >> 4 : (raw - 0x200u) / 4u + 32u > 127u ? 127u
-                                                                      : (raw - 0x200u) / 4u + 32u);
     if (raw < base + SMK_PAD_OFF) {
-        if (++fm1_in.pad_low[p] >= 2u) {
+        if (++smk_sc.pad_low[p] >= 2u) {
             fm1_in.pad_st[p] = 0;
-            fm1_in.pad_press[p] = 0;
             smk__padq(p, 0);
         }
     } else {
-        fm1_in.pad_low[p] = 0;
+        smk_sc.pad_low[p] = 0;
     }
 }
 
 static void smk__analog(uint32_t slot, uint32_t raw)
 {
-    uint32_t a = smk__slot_addr(slot), ch = slot % 3u;
+    uint32_t a = smk__slot_addr(slot), ch = slot & 3u;
     if (ch == 0u) {
         smk__pad(SMK_PADMUX[a], raw);
     } else if (ch == 1u) {
         smk__pad(SMK_PADMUX[a] + 8u, raw);
     } else if (a < 4u) {
-        uint32_t f = SMK_FADMUX[a], h0 = fm1_in.fad_hist[f][0], h1 = fm1_in.fad_hist[f][1], m, v;
-        int32_t acc = fm1_in.fad_acc[f];
+        uint32_t f = SMK_FADMUX[a], h0 = smk_sc.fad_hist[f][0], h1 = smk_sc.fad_hist[f][1], m, v, cur;
+        int32_t acc = smk_sc.fad_acc[f];
+#if FELUCCA_CDC
         fm1_in.fad_raw[f] = (uint16_t)raw;
-        fm1_in.fad_hist[f][1] = (uint16_t)h0;
-        fm1_in.fad_hist[f][0] = (uint16_t)raw;
+#endif
+        smk_sc.fad_hist[f][1] = (uint16_t)h0;
+        smk_sc.fad_hist[f][0] = (uint16_t)raw;
         m = raw > h0 ? (h0 > h1 ? h0 : raw > h1 ? h1 : raw) : (raw > h1 ? raw : h0 > h1 ? h1 : h0);   /* median */
         acc += ((int32_t)m * 16 - acc) / 4;                  /* x16 IIR (signed: it falls as well as rises) */
-        fm1_in.fad_acc[f] = (uint16_t)acc;
-        v = (uint32_t)acc / 16u / 8u;
+        smk_sc.fad_acc[f] = (uint16_t)acc;
+        v = (uint32_t)acc >> 7;
         if (v > 127u)
             v = 127u;
-        if (v > fm1_in.fader[f] + 1u || v + 1u < fm1_in.fader[f] || (v != fm1_in.fader[f] && (v == 0u || v == 127u)))
+        cur = fm1_in.fader[f];
+        if (v > cur + 1u || v + 1u < cur || (v != cur && (v == 0u || v == 127u)))
             fm1_in.fader[f] = (uint8_t)v;                    /* +-1 dead band, the ends reachable */
     } else if (a < 6u) {
-        fm1_in.wheel[a - 4u] = (uint16_t)(fm1_in.wheel[a - 4u] + ((int32_t)raw - fm1_in.wheel[a - 4u]) / 4);
+        int32_t cur = fm1_in.wheel[a - 4u];
+        fm1_in.wheel[a - 4u] = (uint16_t)(cur + ((int32_t)raw - cur) / 4);
     } else if (a == 6u) {
         fm1_in.pedal = (uint16_t)raw;
     } else {
@@ -559,19 +588,26 @@ FM1_INLINE void smk__adc_start(uint32_t ch)
 static void fm1_input_tick(void)
 {
     static const uint8_t CH[3] = {SMK_ADC_PADA, SMK_ADC_PADB, SMK_ADC_MUXC};
-    uint32_t col = smk_col, next;
+    uint32_t col = smk_col, next, r;
     if (smk_adc_slot != 0xFF) {                              /* the conversion of the last tick */
         if (SMK_ADC_CON & 0x80u) {
+#if FELUCCA_CDC
             fm1_in.adc_ok++;
+#endif
             smk__analog(smk_adc_slot, SMK_ADC_RES & 0x3FFu);
-        } else {
+        }
+#if FELUCCA_CDC
+        else {
             fm1_in.adc_miss++;
         }
+#endif
         SMK_ADC_CON = 0x40u;
         SMK_ADC_CON = 0;
         smk_adc_slot = 0xFF;
     }
-    fm1_in.raw[col] = (uint8_t)smk__rows();
+    r = smk__rows();
+    smk_sc.row_diff |= (uint8_t)(r ^ smk_sc.raw[col]);
+    smk_sc.raw[col] = (uint8_t)r;
     if (col == 0u)                                           /* a new frame: its LED group */
         smk__common(smk_grp);
     smk__latch();                                            /* the word shifted last tick */
@@ -579,8 +615,8 @@ static void fm1_input_tick(void)
     smk_col = (uint8_t)next;
     /* the mux address for the slot after this one goes out with the next word */
     {
-        uint32_t s = smk_slot, ns = s + 1u == 24u ? 0u : s + 1u;
-        smk__adc_start(CH[s % 3u]);                          /* this slot: its address was latched now */
+        uint32_t s = smk_slot, ns = (s & 3u) == 2u ? ((s + 2u) & 0x1Fu) : s + 1u;
+        smk__adc_start(CH[s & 3u]);                          /* this slot: its address was latched now */
         smk_adc_slot = (uint8_t)s;
         smk_slot = (uint8_t)ns;
         smk_muxw = 0xFFFFFFC7u | smk__slot_addr(ns) << 3;
@@ -646,8 +682,12 @@ static uint32_t fm1_input_note_edges(void)
 /* LED of button id (0..17); note keys have no LED on the SMK (the pads show the step grid) */
 static void fm1_led_key(uint32_t id, int on)
 {
-    if (id < SMK_NLED)
-        fm1_led[id] = (uint8_t)(on != 0);
+    uint8_t v = (uint8_t)(on != 0);
+    if (id < SMK_NLED && fm1_led[id] != v) {
+        fm1_led[id] = v;
+        smk__barrier();
+        smk_led_dirty = 1;
+    }
 }
 
 /* fm1_adc.h stand-ins for main.c: the battery comes from mux C; the FM-1's MASTER pot is knob K1 here, as a

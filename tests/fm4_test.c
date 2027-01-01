@@ -49,7 +49,7 @@ static void reset(void)
 {
     memset(trk, 0, sizeof trk);
     memset(eng_mem, 0, sizeof eng_mem);   /* (the parts' shared engine area: engines.c) */
-    memset(fm6_eff, 0, sizeof fm6_eff);
+    memset(eng_lite, 0, sizeof eng_lite);
     memset(fm6_lfo, 0, sizeof fm6_lfo);
     memset(digital_env, 0, sizeof digital_env);
     memset(digital_stage, 0, sizeof digital_stage);

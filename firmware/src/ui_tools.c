@@ -33,21 +33,9 @@ static const char *const TL_UNDO[TL_N] = {"CLEAR", "REVERSE", "SHIFT", "SHIFT", 
     "LANE CLEAR", "LANE REVERSE", "LANE FILL", "LANE RANDOM", "DOUBLE", "HALF"};   /* (Skiff: the undo box) */
 static void tl_undo_take(track_t *t, const char *name)
 {
-    uint32_t i = trk_index(t);
     undo_label = name;
-    undo_push(UNDO_PAT);
-    undo.trk = (uint8_t)(i + 1u);
-    undo.what = UNDO_PAT;
+    undo_snap(t, UNDO_PAT);
     undo.keep = 0;                                      /* (the next load or action takes its own copy) */
-    undo.eng = t->eng_req;
-    undo.preset = t->preset;
-    undo.user = t->user;
-    memcpy(undo.p, t->p, sizeof undo.p);
-    memcpy(undo.step, t->step, sizeof undo.step);
-    memcpy(undo.fm6, fm6_patch[i], FP_SIZE);
-    undo.fm6_slot = fm6_slot[i];
-    undo.pid = trk_pid[i];
-    motion_snapshot_track(t, &undo.motion_backup);
 }
 
 /* the layer's OCT- (SEQ TOOLS, REC): t's steps and automation as the undo copy of its first change holds them (the track
@@ -110,11 +98,11 @@ static void tl_order(track_t *t, uint32_t len, const uint8_t *src)
 /* (2.0, #25) REVERSE with notes that overlap: note by note on the edit copy (ui_input.c ed_open), each starting where
  * it ended, its ties after it, with its step's values; a step's hits mirror. A step's locks and automation go where
  * its first note starts now (a step without a start of its own: the mirrored one; two of one parameter meeting: the
- * one following a note stays). The TIE of step 1 (the loop end's notes) goes. (Not inlined: its two copies, 1.7 KB,
+ * one following a note stays). The TIE of step 1 (the loop end's notes) goes. (Not inlined: the second copy, 832 B,
  * on the stack only while it runs, not in ui_input's frame) */
 static __attribute__((noinline)) void tl_reverse_notes(track_t *t, uint32_t len)
 {
-    step_t w[NSTEP], r[NSTEP];
+    step_t *w = graph_buf.edit, r[NSTEP];
     uint8_t to[NSTEP];
     uint64_t own = 0;
     uint32_t i, j, k, e, n, x, y, had, f, tk = trk_index(t);
@@ -160,16 +148,12 @@ static __attribute__((noinline)) void tl_reverse_notes(track_t *t, uint32_t len)
                 a->place = 511u;
         }
     }
-    for (n = 0, x = 0; x < motion.count; x++) {
-        motion_event_t ev = motion.event[x];
-        if (ev.place == 511u)
-            continue;
-        if ((ev.place >> 6) == tk && (ev.place & 63u) < len)
-            ev.place = (uint16_t)(tk << 6 | to[ev.place & 63u]);
-        motion.event[n++] = ev;
+    for (x = 0; x < motion.count; x++) {
+        motion_event_t *ev = &motion.event[x];
+        if ((ev->place >> 6) == tk && (ev->place & 63u) < len)
+            ev->place = (uint16_t)(tk << 6 | to[ev->place & 63u]);
     }
-    memset(motion.event + n, 0, (MOTION_MAX - n) * sizeof motion.event[0]);
-    motion.count = (uint8_t)n;
+    motion_compact_511();
     motion_unguard(f);
     ed_close(t, r, len, 0);
 }
@@ -305,7 +289,7 @@ static uint32_t tl_cook_hit(track_t *t, uint32_t len)
         grid_acc(t, j, l, 1);
     return 1;
 }
-static void tl_cook_drum(track_t *t, uint32_t len, uint32_t hits)
+static __attribute__((noinline)) void tl_cook_drum(track_t *t, uint32_t len, uint32_t hits)
 {
     uint32_t m = hits * (10u + tl_rnd(11)) / 100u, n, sig = steps_sig(t);
     for (m = m ? m : 1u, n = 4u * m + 64u; n; n--) {
@@ -403,7 +387,7 @@ static int tl_chord_to(track_t *t, uint32_t len, uint32_t i, const uint8_t *q)
     return 1;
 }
 
-static void tl_random_notes(track_t *t, uint32_t len)
+static __attribute__((noinline)) void tl_random_notes(track_t *t, uint32_t len)
 {
     uint8_t deg[20];
     int32_t c = 0, lo, d, x;
@@ -463,7 +447,7 @@ static void tl_random_notes(track_t *t, uint32_t len)
 
 /* COOK on a melodic track: 15..25 % of the NOTE steps (at least one; more when they undid each other): a note to the
  * next scale note up or down (mostly) or an octave, an accent on / off, a chance of 50 / 75 % or back to 100 */
-static void tl_cook_notes(track_t *t, uint32_t len, uint32_t g)
+static __attribute__((noinline)) void tl_cook_notes(track_t *t, uint32_t len, uint32_t g)
 {
     uint32_t m = g * (15u + tl_rnd(11)) / 100u, i, k, r, n, sig = steps_sig(t), tries = 64;
     for (m = m ? m : 1u; tries-- && (m || steps_sig(t) == sig); m -= m != 0u) {   /* (undone again: one more) */
@@ -503,7 +487,7 @@ static void tl_cook_notes(track_t *t, uint32_t len, uint32_t g)
  * as it opened are its own copy (eu_from; the undo copy is the next load's, a MIDI Program Change or the editor's on
  * another track meanwhile), and it stays on the track it opened on */
 static struct { uint8_t on, hits, steps, rot, trk; } eu;
-static step_t eu_from[NSTEP] __attribute__((section(".pool")));   /* the steps as EUCLID opened (the pool: .bss is tight) */
+#define eu_from modal_step_from                                   /* shared with fr_from in ui_take.c (mutually exclusive) */
 static track_t *eu_track(void) { return &trk[eu.trk % NTRK]; }
 static int eu_hit(uint32_t i)                           /* step i (0..) of the cycle repeated, turned by rot */
 {
@@ -564,7 +548,7 @@ static void eu_say(void)                               /* "EUCLID 5/16" ("+2": t
     str_cpy(b, "EUCLID ", sizeof b);
     fmt_kn(b + 7, eu.hits, eu.steps);
     if (eu.rot) {
-        str_cpy(b + str_len(b), " +", sizeof b - str_len(b));
+        str_cat(b, " +", sizeof b);
         fmt_int(b + str_len(b), eu.rot);
     }
     ui_message(b);
@@ -702,7 +686,7 @@ static __attribute__((noinline)) uint32_t tl_half(track_t *t, uint32_t len)
 
 /* ------------------------------------------------------------ actions --- */
 /* the action of place p on track t (lane l): its message; 0 = nothing done (said why) */
-static const char *tl_do(track_t *t, uint32_t p, uint32_t l)
+static __attribute__((noinline)) const char *tl_do(track_t *t, uint32_t p, uint32_t l)
 {
     static char b[24];
     uint32_t len = tl_len(t), i, n = 0;
@@ -753,7 +737,7 @@ static const char *tl_do(track_t *t, uint32_t p, uint32_t l)
     case TL_HALF:
         str_cpy(b, p == TL_DOUBLE ? "DOUBLED: " : "HALVED: ", sizeof b);
         fmt_int(b + str_len(b), (int32_t)(p == TL_DOUBLE ? tl_double(t, len) : tl_half(t, len)));
-        str_cpy(b + str_len(b), " STEPS", sizeof b - str_len(b));
+        str_cat(b, " STEPS", sizeof b);
         return b;                                       /* (nothing emptied inside the new LEN: no unlock) */
     case TL_BEAT:                                       /* four on the floor, the backbeat, 8th hats */
         for (i = 0; i < len; i++) {
@@ -784,7 +768,7 @@ static const char *tl_do(track_t *t, uint32_t p, uint32_t l)
             tl_lane_rnd(t, len, l, 0);
             msg = " RANDOM";
         }
-        str_cpy(b + str_len(b), msg, sizeof b - str_len(b));
+        str_cat(b, msg, sizeof b);
         msg = b;
         break;
     }

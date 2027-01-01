@@ -95,17 +95,12 @@ static uint32_t take_notes(uint32_t k, step_t *tmp, uint32_t len, uint32_t want,
 /* "14 NOTES" / "1 NOTE" after what b holds (a ", " between them) */
 static void say_count(char *b, uint32_t sz, uint32_t n, const char *what)
 {
-    uint32_t i = str_len(b);
-    if (i)
-        str_cpy(b + i, ", ", sz - i);
-    i = str_len(b);
-    fmt_int(b + i, (int32_t)n);
-    i = str_len(b);
-    str_cpy(b + i, what, sz - i);
-    if (n != 1u) {
-        i = str_len(b);
-        str_cpy(b + i, "S", sz - i);
-    }
+    if (b[0])
+        str_cat(b, ", ", sz);
+    fmt_int(b + str_len(b), (int32_t)n);
+    str_cat(b, what, sz);
+    if (n != 1u)
+        str_cat(b, "S", sz);
 }
 
 /* the TAKE box (STYLE BLOCKS, DESIGN.md direction B): over the panel for TB_FRAMES (ui.take_t: ui_draw.c counts it
@@ -163,19 +158,15 @@ static void take_box_draw(void)
 /* the undo box (ui.c undo_step): UNDO or REDO and the copy's name, how far back of how many */
 static void take_box_undo(int redo, uint32_t trk, const char *name)
 {
-    uint32_t n;
     take_box.trk = (uint8_t)(trk % NTRK);
     take_box.gen++;
     take_box.kind = 1;
     str_cpy(take_box.title, redo ? "REDO " : "UNDO ", sizeof take_box.title);
-    str_cpy(take_box.title + 5, name, sizeof take_box.title - 5);
+    str_cat(take_box.title, name, sizeof take_box.title);
     fmt_int(take_box.line, (int32_t)undo_back);
-    n = str_len(take_box.line);
-    str_cpy(take_box.line + n, " OF ", sizeof take_box.line - n);
-    n = str_len(take_box.line);
-    fmt_int(take_box.line + n, (int32_t)undo_n);
-    n = str_len(take_box.line);
-    str_cpy(take_box.line + n, " UNDONE", sizeof take_box.line - n);
+    str_cat(take_box.line, " OF ", sizeof take_box.line);
+    fmt_int(take_box.line + str_len(take_box.line), (int32_t)undo_n);
+    str_cat(take_box.line, " UNDONE", sizeof take_box.line);
     ui.msg_t = 0;                                     /* (the box says it: no header word) */
     ui.msg2[0] = 0;
     ui.take_t = UNDO_WIN;
@@ -212,7 +203,9 @@ static struct {
     uint32_t pat;                                       /* the pattern it opened on (trk_pat) */
     int16_t bpm0, len0, div0;                           /* the tempo, LEN and DIV it opened with */
 } fr;
-static step_t fr_from[NSTEP] __attribute__((section(".pool")));   /* the steps as it opened */
+/* shared between FREE TAKE (fr.on) and EUCLID (eu.on): mutually exclusive (free_open closes any open layer; layer_allowed blocks while fr.on) */
+static step_t modal_step_from[NSTEP] __attribute__((section(".pool")));
+#define fr_from modal_step_from
 static uint16_t fr_on[FR_NON] __attribute__((section(".pool")));  /* the phrase's onsets: ms / 2 after its first */
 #define FE_T(e) ((e) & 0x7FFFu)
 #define FE_NOTE(e) (((e) >> 15) & 127u)
@@ -416,6 +409,7 @@ static void fr_render(void)
         song.g[G_BPM] = (int16_t)(fr.set ? fr.bpm[fr.ci] : fr.bpm0);
 }
 static void tl_undo_take(track_t *t, const char *name);   /* (ui_tools.c) */
+static void layer_let_go(uint32_t quiet);                 /* (ui_layer.c) */
 /* SHIFT + SAVE stopped (take_commit): track k's free take, its picker open; 0: nothing played on it since the stop */
 static int free_open(uint32_t k)
 {
@@ -423,6 +417,8 @@ static int free_open(uint32_t k)
     uint32_t j, s, other = 0;
     if (!fr_phrase(k % NTRK))
         return 0;
+    if (ui.ly)
+        layer_let_go(1);
     fr_guess();
     fr.trk = (uint8_t)(k % NTRK);
     fr.ci = 0;
@@ -576,8 +572,7 @@ static void take_commit(uint32_t k)
         if (notes)
             say_count(take_box.line, sizeof take_box.line, notes, " NOTE");
         if (full)                                     /* (some moves found no room: their count would mislead) */
-            str_cpy(take_box.line + str_len(take_box.line), take_box.line[0] ? ", AUTOMATION FULL" : "AUTOMATION FULL",
-                    sizeof take_box.line - str_len(take_box.line));
+            str_cat(take_box.line, take_box.line[0] ? ", AUTOMATION FULL" : "AUTOMATION FULL", sizeof take_box.line);
         else if (moves)
             say_count(take_box.line, sizeof take_box.line, moves, " KNOB MOVE");
         ui.msg_t = 0;                                 /* (the SHIFT hint is over) */

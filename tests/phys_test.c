@@ -42,7 +42,7 @@ static void stab_render(uint32_t md, uint32_t note, const int32_t *q, uint32_t n
     memset(r, 0, sizeof *r);
     phys_reset(&S, md, 0x2468ACEu + note);
     if (md == PM_STRING || md == PM_SYMP) {
-        S.u.s.trig = 1;
+        (md == PM_STRING ? &S.u.str.s : &S.u.y.s)->trig = 1;
     } else {
         S.u.m.trig = 1;
     }
@@ -67,14 +67,14 @@ static void stab_render(uint32_t md, uint32_t note, const int32_t *q, uint32_t n
                             S.u.m.s[k][1] == (1 << 28) || S.u.m.s[k][1] == -(1 << 28);
         } else if (md == PM_STRING) {
             px_string_blk_t B;
-            px_string_block(&B, &S.u.s, f0, q[0], q[1], q[2], q[4], q[5], q[3]);
-            px_string_excite(&B, &S.u.s, ax, CTL);
-            px_string_run(&B, &S.u.s, ax, y, CTL);
+            px_string_block(&B, &S.u.str.s, f0, q[0], q[1], q[2], q[4], q[5], q[3]);
+            px_string_excite(&B, &S.u.str.s, ax, CTL);
+            px_string_run(&B, &S.u.str.s, S.u.str.sline, ax, y, CTL);
         } else {
             px_string_blk_t B;
             px_string_block(&B, &S.u.y.s, f0, q[5] ? 0 : 16384, q[1], q[2], q[4], 0, 0);
             px_string_excite(&B, &S.u.y.s, ax, CTL);
-            px_string_run(&B, &S.u.y.s, ax, y, CTL);
+            px_string_run(&B, &S.u.y.s, 0, ax, y, CTL);
             px_symp_block(&S.u.y, fs, q[1], q[2], q[3]);
             px_symp_run(&S.u.y, y, y, CTL);
         }

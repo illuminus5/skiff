@@ -94,9 +94,9 @@ static const char *const N_ENGNAME[] = {"ANALOG", FELUCCA_FM4 ? "DIGITAL" : "-",
 };
 
 #define PD(l, f, mn, mx, df) {l, 0, mn, mx, df, f, 0}
-#define PE(l, n, df) {l, n, 0, (int16_t)(sizeof(n) / sizeof(n[0]) - 1), df, F_ENUM, 0}
+#define PE(l, n, df) {l, n, 0, (uint8_t)(sizeof(n) / sizeof(n[0]) - 1), df, F_ENUM, 0}
 
-static const param_desc_t TP[P_COUNT] = {
+static const param_desc_t TP[FELUCCA_LEGACY ? P_COUNT : P_E0] = {
     [P_LEVEL] = PD("LEVEL", F_DB, 0, 127, 104),
     [P_ATK] = PD("ATTACK", F_TIME, 0, 127, 10),
     [P_DEC] = PD("DECAY", F_TIME, 0, 127, 70),
@@ -377,13 +377,9 @@ static void param_format(const param_desc_t *d, int32_t v, char *val, const char
         break;
     case F_BIPCT:                                   /* -64..63 as -100..+100 % (Felucca #199: each side over its own
                                                      * range; up to Skiff 1.2 / 64 both ways, the top read +98) */
-        fmt_int(val, v * 100 / 64);
-        if (v > 0) {
-            char t[8];
-            fmt_int(t, v * 100 / 63);
-            val[0] = '+';
-            str_cpy(val + 1, t, 6);
-        }
+        if (v > 0)
+            *val++ = '+';
+        fmt_int(val, v * 100 / (v > 0 ? 63 : 64));
         *unit = "%";
         break;
     case F_TIME: {
@@ -440,13 +436,9 @@ static void param_format(const param_desc_t *d, int32_t v, char *val, const char
         }
         break;
     case F_SEMI:
+        if (v > 0)
+            *val++ = '+';
         fmt_int(val, v);
-        if (v > 0) {
-            char t[8];
-            fmt_int(t, v);
-            val[0] = '+';
-            str_cpy(val + 1, t, 6);
-        }
         *unit = "st";
         break;
     case F_ENUM:

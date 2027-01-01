@@ -101,10 +101,13 @@ static int up_old(uint32_t k)
     return !FELUCCA_LEGACY && r->used == UP_USED && r->ver && (r->ver < 4u || (r->ver < UP_VER_SID && r->engine == ENGI_DIGITAL));
 }
 
-static int up_grid(const up_rec_t *r) { return r->ver == 3u || r->ver == UP_VER_GRID; }
+static int up_grid(const up_rec_t *r) { return (FELUCCA_LEGACY && r->ver == 3u) || r->ver == UP_VER_GRID; }
 static int up_pat(const up_rec_t *r) { return r->ver < UP_VER_SID; }   /* (it holds a 16-step pattern's fields) */
 /* value k as stored: its place by count (versions 1..5) or (v6) its stored id */
-static int16_t up_value(const up_rec_t *r, uint32_t k) { return r->ver >= 4u ? (int16_t)r->sid[k] - 64 : r->p[k]; }
+static int16_t up_value(const up_rec_t *r, uint32_t k)
+{
+    return !FELUCCA_LEGACY || r->ver >= 4u ? (int16_t)r->sid[k] - 64 : r->p[k];
+}
 static void up_set_value(up_rec_t *r, uint32_t k, int16_t v)
 {
     if (r->ver >= 4u) r->sid[k] = (uint8_t)(v + 64); else r->p[k] = v;
@@ -150,8 +153,9 @@ static void up_bank_check(uint32_t b, int len)
 #if FELUCCA_LEGACY
         up_migrate(r);
 #endif
+        int g = up_grid(r);
         for (k = 0; k < 16u; k++)
-            if (up_grid(r))
+            if (g)
                 r->flags[k] &= r->note[k];          /* a drum grid: accents only on its hits */
             else
                 up_pat_norm(&r->note[k], &r->flags[k]);
@@ -159,7 +163,7 @@ static void up_bank_check(uint32_t b, int len)
 }
 
 /* the record's values in today's P_* order (mapped by count, see above; (2.0) v6 by stored id); def = the defaults */
-static void up_params(const up_rec_t *r, int16_t *out, const int16_t *def)
+static __attribute__((noinline)) void up_params(const up_rec_t *r, int16_t *out, const int16_t *def)
 {
     int16_t values[UP_SIDS];                     /* (a record by count's np: up_valid keeps it below) */
     uint32_t i;
@@ -208,14 +212,13 @@ static void up_pat_norm(uint8_t *note, uint8_t *flags)   /* tie: no note; rest: 
     }
 }
 
-/* UP_PUT arguments: slot, engine, name, P_COUNT x v14, 16 x (note, flags) [, kind, 16 x hi] -> *r, a version 6
- * record (values not yet clamped); 0 ok, 1 bad arguments (*r as it was). *slot gets the slot byte when there is one.
+/* UP_PUT arguments: slot, engine, name, P_COUNT x v14, 16 x (note, flags) [, kind, 16 x hi] -> *r (header + name)
+ * and v[P_COUNT] (not yet clamped); 0 ok, 1 bad arguments (*r as it was). *slot gets the slot byte when there is one.
  * The pattern (kind 1 and its 16 bytes: a drum grid) is checked and passed over: (2.0) a user preset holds none, and
  * (2.1) past UP_PMAX * 2 values a record by count has no room left for one */
-static int up_parse(const uint8_t *a, uint32_t na, up_rec_t *r, uint32_t *slot)
+static int up_parse_v(const uint8_t *a, uint32_t na, up_rec_t *r, uint32_t *slot, int16_t *v)
 {
     uint32_t i, n, k, end, engine;
-    int16_t v[P_COUNT];
     if (na < 3u)
         return 1;
     *slot = a[0];
@@ -242,6 +245,13 @@ static int up_parse(const uint8_t *a, uint32_t na, up_rec_t *r, uint32_t *slot)
     r->engine = (uint8_t)engine;
     for (i = 0; i < n; i++)
         r->name[i] = (char)a[2 + i];
+    return 0;
+}
+static int up_parse(const uint8_t *a, uint32_t na, up_rec_t *r, uint32_t *slot)
+{
+    int16_t v[P_COUNT];
+    if (up_parse_v(a, na, r, slot, v))
+        return 1;
     up_set_sound(r, v);
     return 0;
 }
@@ -336,9 +346,10 @@ static int up_put(uint32_t k, const up_rec_t *r)
 
 static void up_slot_label(char *b, uint32_t k)  /* "U07" */
 {
+    k++;
     b[0] = 'U';
-    b[1] = (char)('0' + (k + 1u) / 10u);
-    b[2] = (char)('0' + (k + 1u) % 10u);
+    b[1] = (char)('0' + k / 10u);
+    b[2] = (char)('0' + k % 10u);
     b[3] = 0;
 }
 
@@ -349,8 +360,8 @@ static void up_auto_name(char *b, uint32_t e, uint32_t k)
     e %= NENGINES;
     str_cpy(b, ENGINES[eng_ok(e) ? e : ENGI_FM6]->name, 9);   /* (a DIGITAL record plays as FM6) */
     up_slot_label(l, k);
-    str_cpy(b + str_len(b), " ", 2);
-    str_cpy(b + str_len(b), l + 1, 3);
+    l[0] = ' ';
+    str_cat(b, l, 13);
 }
 
 /* the record's name = name (at most 12), 0 or "": the automatic one */
@@ -375,45 +386,39 @@ static void autosave_soon(void);                       /* (project.c) */
 static int up_store(uint32_t k, const char *name)
 {
     up_rec_t r;
-    int16_t v[P_COUNT];
-    uint32_t i;
+    union { int16_t v[P_COUNT]; struct { char a[16]; uint8_t p[FP_SIZE + 1u]; } fm6; } tmp;
+    uint32_t i, tr = song.sel % NTRK;
+    int rc;
     memset(&r, 0, sizeof r);
     r.used = UP_USED;
-    r.engine = TSEL->eng_req;
+    r.engine = trk[tr].eng_req;
     up_set_name(&r, k, name);
     for (i = 0; i < P_COUNT; i++)
-        v[i] = (int16_t)motion_base_value(TSEL, i);
-    up_set_sound(&r, v);                                /* ((2.0) version 6) */
-    if (r.engine == ENGI_FM6 && TSEL->p[P_E7] == FM6_OWN && name && name[0]) {   /* (FM6 LAB) its own patch takes a
+        tmp.v[i] = (int16_t)motion_base_value(&trk[tr], i);
+    up_set_sound(&r, tmp.v);                            /* ((2.0) version 6) */
+    if (r.engine == ENGI_FM6 && trk[tr].p[P_E7] == FM6_OWN && name && name[0]) {   /* (FM6 LAB) its own patch takes a
                                                          * typed name (its first 10: .syx keeps it); a factory patch
                                                          * (F n) and the automatic name leave it as it is */
-        char a[16];
-        up_auto_name(a, r.engine, k);
-        if (!str_eq(a, name)) {
-            uint32_t tr = trk_index(TSEL) % NTRK, n = str_len(name);
-            uint8_t v[FP_SIZE + 1u];
-            memcpy(v, fm6_patch[tr], sizeof v);
+        up_auto_name(tmp.fm6.a, r.engine, k);
+        if (!str_eq(tmp.fm6.a, name)) {
+            uint32_t n = str_len(name);
+            memcpy(tmp.fm6.p, fm6_patch[tr], sizeof tmp.fm6.p);
             for (i = 0; i < 10u; i++)
-                v[FP_NAME + i] = (uint8_t)(i < n ? name[i] : ' ');
-            fm6_set_patch(tr, v);
+                tmp.fm6.p[FP_NAME + i] = (uint8_t)(i < n ? name[i] : ' ');
+            fm6_set_patch(tr, tmp.fm6.p);
         }
     }
-    {
-        int rc = up_put(k, &r);                         /* the record first, then its FM6 patch (up_fm6.c) */
-        if ((rc == 0 || rc == 3) && r.engine == ENGI_FM6) {
-            int u = upf_store(k, (uint32_t)(TSEL - trk));
-            if (u == 2)
-                rc = 2;
-        }
-        if (rc == 0 || rc == 3) {
-            for (i = 0; i < NTRK; i++)                  /* (another track on the slot plays what it had: off it) */
-                if (trk[i].user == k + 1u)
-                    trk[i].user = 0;
-            TSEL->user = (uint8_t)(k + 1u);
-            autosave_soon();
-        }
-        return rc;
+    rc = up_put(k, &r);                                 /* the record first, then its FM6 patch (up_fm6.c) */
+    if ((rc == 0 || rc == 3) && r.engine == ENGI_FM6 && upf_store(k, tr) == 2)
+        rc = 2;
+    if (rc == 0 || rc == 3) {
+        for (i = 0; i < NTRK; i++)                      /* (another track on the slot plays what it had: off it) */
+            if (trk[i].user == k + 1u)
+                trk[i].user = 0;
+        trk[tr].user = (uint8_t)(k + 1u);
+        autosave_soon();
     }
+    return rc;
 }
 
 /* slot k renamed (name 0 or "": the automatic one), the rest as it is; up_put's result, 1 for an empty slot */
@@ -507,6 +512,9 @@ static uint32_t up_rank(uint32_t slot)         /* listed slots before it */
 /* SAVE > USER page actions, with the message in the top bar. name: the save's or the rename's (0 or "": automatic) */
 static void up_ui_named(uint32_t op, uint32_t k, const char *name)   /* 0 load, 1 erase, 2 save, 3 rename */
 {
+    static const char *const STOP[3] = {"STOP TO ERASE", "STOP TO SAVE", "STOP TO RENAME"};
+    static const char *const RAM[3] = {"ERASED UNTIL POWER OFF", "SAVED UNTIL POWER OFF", "RENAMED UNTIL POWER OFF"};
+    static const char *const OK[3] = {"ERASED ", "SAVED ", "RENAMED "};
     char l[4];
     int rc;
     up_slot_label(l, k);
@@ -515,7 +523,7 @@ static void up_ui_named(uint32_t op, uint32_t k, const char *name)   /* 0 load, 
         return;
     }
     if (op && (song.playing || transport_req == 1u)) {    /* (up_put refuses too) */
-        ui_message(op == 1u ? "STOP TO ERASE" : op == 3u ? "STOP TO RENAME" : "STOP TO SAVE");
+        ui_message(STOP[(op - 1u) % 3u]);
         return;
     }
     if (op == 0u) {
@@ -525,11 +533,11 @@ static void up_ui_named(uint32_t op, uint32_t k, const char *name)   /* 0 load, 
     }
     rc = op == 1u ? up_put(k, 0) : op == 3u ? up_rename(k, name) : up_store(k, name);
     if (rc == 3)
-        ui_message(op == 1u ? "ERASED UNTIL POWER OFF" : op == 3u ? "RENAMED UNTIL POWER OFF" : "SAVED UNTIL POWER OFF");
+        ui_message(RAM[(op - 1u) % 3u]);
     else if (rc)
         ui_message(op == 1u ? "ERASE ERROR" : "SAVE ERROR");
     else
-        ui_say(op == 1u ? "ERASED " : op == 3u ? "RENAMED " : "SAVED ", l);
+        ui_say(OK[(op - 1u) % 3u], l);
     ui.force = 1;
 }
 static void up_ui(uint32_t op, uint32_t k) { up_ui_named(op, k, 0); }

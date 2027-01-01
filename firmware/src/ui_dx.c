@@ -38,16 +38,28 @@ static const char *dx_title(void)                     /* the header's: "SOUND SD
     return t;
 }
 
+static const struct {
+    uint8_t shift, mask, max, icon;
+    const char *label;
+    const char *const *names;
+} DX_MODE_D[5] = {
+    {7, 1, 1,      ICON_DRIVE,  "DRIVE",   N_ONOFF},
+    {0, 3, 3,      ICON_WAVE,   "WAVE",    DX_WAVE},
+    {2, 3, DXF_HP, ICON_CUTOFF, "FILTER",  DX_FILT},
+    {4, 1, 1,      ICON_ENV,    "SNAP",    N_ONOFF},
+    {5, 3, 3,      ICON_ENV,    "P SHAPE", DX_PMOD},
+};
+
 /* KNOB k (0..3) turned s: the window's value; a switch one a detent */
 static void dx_knob(uint32_t k, int32_t s)
 {
-    uint32_t l = dx_ui_lane & 7u, w = dx_ui_win % DX_NWIN, i = DX_WIN[w][k & 3u][1];
+    uint32_t l = dx_ui_lane & 7u, w = dx_ui_win % DX_NWIN, kind = DX_WIN[w][k & 3u][0], i = DX_WIN[w][k & 3u][1];
     dx_lane_t *L = &dx_kit[l];
     int32_t d = s > 0 ? 1 : -1;
-    switch (DX_WIN[w][k & 3u][0]) {
+    switch (kind) {
     case DXK_A:
     case DXK_B: {
-        uint8_t *v = DX_WIN[w][k & 3u][0] == DXK_A ? L->a : L->b;
+        uint8_t *v = kind == DXK_A ? L->a : L->b;
         v[i] = (uint8_t)clamp(v[i] + accel(EN_K1 + k, s, 127), 0, 127);
         break;
     }
@@ -58,21 +70,13 @@ static void dx_knob(uint32_t k, int32_t s)
         motion_capture(TSEL, P_LN0 + l, *vp);
         break;
     }
-    case DXK_DRV:
-        L->mode = (uint8_t)(s > 0 ? L->mode | DX_DRIVE : L->mode & ~DX_DRIVE);
+    default: {
+        const __typeof__(DX_MODE_D[0]) *md = &DX_MODE_D[kind - DXK_DRV];
+        uint32_t cur = (L->mode >> md->shift) & md->mask;
+        uint32_t nv = (uint32_t)clamp((int32_t)cur + d, 0, md->max);
+        L->mode = (uint8_t)((L->mode & ~(md->mask << md->shift)) | (nv << md->shift));
         break;
-    case DXK_WAVE:
-        L->mode = (uint8_t)((L->mode & ~3u) | (uint32_t)clamp((int32_t)(L->mode & 3u) + d, 0, 3));
-        break;
-    case DXK_FILT:
-        L->mode = (uint8_t)((L->mode & ~0x0Cu) | (uint32_t)clamp((int32_t)((L->mode >> 2) & 3u) + d, 0, DXF_HP) << 2);
-        break;
-    case DXK_SNAP:
-        L->mode = (uint8_t)(s > 0 ? L->mode | 0x10u : L->mode & ~0x10u);
-        break;
-    default:                                            /* PSHP */
-        L->mode = (uint8_t)((L->mode & ~0x60u) | (uint32_t)clamp((int32_t)((L->mode >> 5) & 3u) + d, 0, 3) << 5);
-        break;
+    }
     }
 }
 
@@ -87,15 +91,15 @@ static void dx_cards(void)
     w = dx_ui_win % DX_NWIN;
     L = &dx_kit[l];
     for (k = 0; k < 4u; k++) {
-        uint32_t i = DX_WIN[w][k][1], m = L->mode;
+        uint32_t kind = DX_WIN[w][k][0], i = DX_WIN[w][k][1], m = L->mode;
         char lab[12], val[12];
         const char *unit = "";
-        switch (DX_WIN[w][k][0]) {
+        switch (kind) {
         case DXK_A:
         case DXK_B: {
-            uint32_t v = DX_WIN[w][k][0] == DXK_A ? L->a[i] : L->b[i];
+            uint32_t v = kind == DXK_A ? L->a[i] : L->b[i];
             str_cpy(lab, DX_VAL[i], sizeof lab);       /* ((Skiff U4) the word in full: PITCH A) */
-            str_cpy(lab + str_len(lab), DX_WIN[w][k][0] == DXK_A ? " A" : " B", 3);
+            str_cat(lab, kind == DXK_A ? " A" : " B", sizeof lab);
             fmt_int(val, (int32_t)v);
             draw_column(k, lab, val, "", VR_LIVE, (int32_t)v * 1000 / 127, ICON[i]);
             break;
@@ -106,23 +110,13 @@ static void dx_cards(void)
             draw_column(k, "LEVEL", val, unit, VR_LIVE, v * 1000 / 127, ICON_LEVEL);
             break;
         }
-        case DXK_DRV:
-            draw_column(k, "DRIVE", m & DX_DRIVE ? "ON" : "OFF", "", m & DX_DRIVE ? VR_LIVE : VR_DIM, m & DX_DRIVE ? 1000 : 0,
-                        ICON_DRIVE);
+        default: {
+            const __typeof__(DX_MODE_D[0]) *md = &DX_MODE_D[kind - DXK_DRV];
+            uint32_t v = (m >> md->shift) & md->mask;
+            draw_column(k, md->label, md->names[v % (md->max + 1u)], "",
+                        md->max == 1u && !v ? VR_DIM : VR_LIVE, (int32_t)v * (1000 / md->max), md->icon);
             break;
-        case DXK_WAVE:
-            draw_column(k, "WAVE", DX_WAVE[m & 3u], "", VR_LIVE, (int32_t)(m & 3u) * 333, ICON_WAVE);
-            break;
-        case DXK_FILT:
-            draw_column(k, "FILTER", DX_FILT[((m >> 2) & 3u) % 3u], "", VR_LIVE, (int32_t)((m >> 2) & 3u) * 500, ICON_CUTOFF);
-            break;
-        case DXK_SNAP:
-            draw_column(k, "SNAP", (m >> 4) & 1u ? "ON" : "OFF", "", (m >> 4) & 1u ? VR_LIVE : VR_DIM, (m >> 4) & 1u ? 1000 : 0,
-                        ICON_ENV);
-            break;
-        default:
-            draw_column(k, "P SHAPE", DX_PMOD[(m >> 5) & 3u], "", VR_LIVE, (int32_t)((m >> 5) & 3u) * 333, ICON_ENV);
-            break;
+        }
         }
     }
 }
@@ -191,17 +185,17 @@ static void graph_dx(const track_t *t, uint16_t c)
         } else if (i == 5u) {                            /* the lane's level (as LANES shows it: 100 %), DRV */
             int16_t v = t->p[P_LN0 + (dx_ui_lane & 7u)];
             param_format(&TP[P_LN0 + (dx_ui_lane & 7u)], v, b, &unit);
-            str_cpy(b + str_len(b), unit, sizeof b - str_len(b));
+            str_cat(b, unit, sizeof b);
             dx_row_bar(DX_AX, DX_BW - 8, y, rh, (uint32_t)clamp(v, 0, 127), T_MID, bg, b);
             GFX_HOOK_ALIGN(0, y, 0, y + rh, AL_V, "DRUM-X sheet DRV on its row's middle");
             cv_text_on(cv_text_on(DX_BX, y + CAP_IN(S, rh), &AF_S, "DRIVE", T_MID, bg) + 8, y + CAP_IN(S, rh), &AF_S,
                        m & DX_DRIVE ? "ON" : "OFF", m & DX_DRIVE ? T_TEXT : T_DIM, bg);
         } else {                                         /* the switches, in words */
             str_cpy(b, DX_WAVE[m & 3u], sizeof b);
-            str_cpy(b + str_len(b), "  ", sizeof b - str_len(b));
-            str_cpy(b + str_len(b), DX_FILT[((m >> 2) & 3u) % 3u], sizeof b - str_len(b));
-            str_cpy(b + str_len(b), (m >> 4) & 1u ? "  SNAP ON  PMOD " : "  SNAP OFF  PMOD ", sizeof b - str_len(b));
-            str_cpy(b + str_len(b), DX_PMOD[(m >> 5) & 3u], sizeof b - str_len(b));
+            str_cat(b, "  ", sizeof b);
+            str_cat(b, DX_FILT[((m >> 2) & 3u) % 3u], sizeof b);
+            str_cat(b, (m >> 4) & 1u ? "  SNAP ON  PMOD " : "  SNAP OFF  PMOD ", sizeof b);
+            str_cat(b, DX_PMOD[(m >> 5) & 3u], sizeof b);
             GFX_HOOK_ALIGN(0, y, 0, y + rh, AL_V, "DRUM-X sheet switches on their row's middle");
             cv_text_on(DX_AX, y + CAP_IN(S, rh), &AF_S, b, on ? T_TEXT : T_MID, bg);
         }

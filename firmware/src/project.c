@@ -403,27 +403,33 @@ static void proj_drums_to_part(project_t *q)
 }
 #endif
 
+static void proj_defs(uint32_t eng, int16_t *def)
+{
+    for (uint32_t i = 0; i < P_COUNT; i++)
+        def[i] = param_desc_of(eng, i)->def;
+}
 /* (Skiff phase 6) tracks from .. NTRK - 1 as at power-on, for a format holding fewer: the engine's defaults, its
  * power-on sound (PROJ_DEF_SOUND: project_restore_runtime loads it), no steps, the init patch, no list */
 static void proj_power_on_trk(project_t *q, uint32_t i)
 {
-    uint32_t k;
-    for (k = 0; k < P_COUNT; k++)
-        q->t[i].p[k] = param_desc_of(trk_def_engine(i), k)->def;
-    q->t[i].engine = (uint8_t)trk_def_engine(i);
+    uint32_t eng = trk_def_engine(i);
+    proj_defs(eng, q->t[i].p);
+    q->t[i].engine = (uint8_t)eng;
     q->t[i].preset = PROJ_DEF_SOUND;
 #if FELUCCA_LEGACY
-    for (k = 0; k < NSTEP; k++)
+    for (uint32_t k = 0; k < NSTEP; k++)
         q->t[i].step[k].time = ST_REST;
 #endif
     memcpy(q->fm6[i], FM6_INIT, FM6_PACKED);
 }
+#if FELUCCA_LEGACY
 static void proj_power_on(project_t *q, uint32_t from)
 {
     uint32_t i;
     for (i = from; i < NTRK; i++)
         proj_power_on_trk(q, i);
 }
+#endif
 #if FELUCCA_LEGACY
 
 /* PHYS tracks of a project written before PROJ_PHYS (see the top) -> today's: DUST as MODAL bowed, MODEL
@@ -718,7 +724,7 @@ static int proj_import_old(project_t *q, const void *b, int n)
             for (i = 0; i < PROJ_NT; i++) {
                 int16_t def[P_COUNT];
                 if (v->t[i].engine >= NENGINES) return 0;
-                for (k = 0; k < P_COUNT; k++) def[k] = param_desc_of(v->t[i].engine, k)->def;
+                proj_defs(v->t[i].engine, def);
                 params_by_count(q->t[i].p, v->t[i].p, 69u, def);
                 q->t[i].engine = v->t[i].engine; q->t[i].preset = v->t[i].preset;
                 for (k = 0; k < NSTEP; k++) {
@@ -753,6 +759,30 @@ static uint32_t proj_name_get(char *d, const uint8_t *s)   /* its length */
     }
     d[i] = 0;
     return i;
+}
+static void proj_name_put(void *dst, const void *src)
+{
+    char n[PROJ_NAME_LEN + 1u];
+    memcpy(dst, n, proj_name_get(n, (const uint8_t *)src));
+}
+static void proj_seal(void *b, uint32_t sz)
+{
+    uint32_t sum = proj_hash(b, sz - 4u);
+    memcpy((uint8_t *)b + sz - 4u, &sum, 4);
+}
+static int proj_fm6_ok(const project_t *q, uint32_t nt)
+{
+    for (uint32_t t = 0; t < nt; t++)
+        for (uint32_t i = 0; i < FM6_PACKED; i++)
+            if (q->fm6[t][i] > 127u)
+                return 0;
+    return 1;
+}
+static void proj_fm6_fix(project_t *q, uint32_t nt)
+{
+    for (uint32_t t = 0; t < nt; t++)
+        for (uint32_t i = 0; i < FM6_PACKED; i++)
+            q->fm6[t][i] &= 0x7Fu;
 }
 
 /* a step as FUN7..FUN9 / SKF1 store it, 9 bytes: its four notes (bit 7 of each: (Skiff) a bit of the trig condition),
@@ -874,12 +904,10 @@ static int proj_motion_np(motion_store_t *m)
  * (Skiff phase 6) The first PROJ_NT tracks: SKF1 holds no more */
 static int proj_pack(project_store_t *out, const project_t *q)
 {
-    uint8_t *b = out->raw; uint32_t pos = 68u, t, i; uint32_t magic = PROJ_MAGIC, size = PROJ_STORE_SIZE, sum;
+    uint8_t *b = out->raw; uint32_t pos = 68u, t, i; uint32_t magic = PROJ_MAGIC, size = PROJ_STORE_SIZE;
     motion_store_t mo = q->motion;
-    for (t = 0; t < PROJ_NT; t++)
-        for (i = 0; i < FM6_PACKED; i++)
-            if (q->fm6[t][i] > 127u) return 0;
-    if (!chain_valid(&q->chain) || !motion_valid(&q->motion) || !proj_motion_np(&mo)) return 0;
+    if (!proj_fm6_ok(q, PROJ_NT) || !chain_valid(&q->chain) || !motion_valid(&q->motion) || !proj_motion_np(&mo))
+        return 0;
     memset(out, 0, sizeof *out); memcpy(b, &magic, 4); memcpy(b + 4, &size, 4);
     memcpy(b + 8, q->g, 2u * PROJ_NG_V2); b[62] = q->sel; b[63] = q->parts; b[64] = q->phys; b[66] = PROJ_NP;
     for (t = 0; t < PROJ_NT; t++) {
@@ -896,11 +924,8 @@ static int proj_pack(project_store_t *out, const project_t *q)
     memcpy(b + pos, &q->chain, sizeof q->chain); pos += sizeof q->chain;
     proj_mot_put(b + pos, &mo);
     memcpy(b + PROJ_FM6_OFF, q->fm6, PROJ_NT * FM6_PACKED);
-    {   /* the name (0-padded; stops at the first 0) */
-        char n[PROJ_NAME_LEN + 1u];
-        memcpy(b + PROJ_NAME_OFF, n, proj_name_get(n, (const uint8_t *)q->name));
-    }
-    sum = proj_hash(b, PROJ_STORE_SIZE - 4u); memcpy(b + PROJ_STORE_SIZE - 4u, &sum, 4);
+    proj_name_put(b + PROJ_NAME_OFF, q->name);
+    proj_seal(b, PROJ_STORE_SIZE);
     return 1;
 }
 #endif
@@ -942,7 +967,7 @@ static int proj_unpack(project_t *q, const uint8_t *b, uint32_t st)
         for (i = 0; i < np; i++) { if (b[pos] > 191u) return 0; values[i] = (int16_t)b[pos++] - 64; }
         q->t[t].engine = b[pos++]; q->t[t].preset = b[pos++];
         if (q->t[t].engine >= NENGINES) return 0;
-        for (i = 0; i < P_COUNT; i++) def[i] = param_desc_of(q->t[t].engine, i)->def;
+        proj_defs(q->t[t].engine, def);
         params_by_count(q->t[t].p, values, np, def);
         for (i = 0; i < NSTEP; i++, pos += 9u)
             if (!step_get9(&q->t[t].step[i], b + pos))
@@ -955,18 +980,15 @@ static int proj_unpack(project_t *q, const uint8_t *b, uint32_t st)
     memcpy(&q->chain, b + pos, sizeof q->chain); pos += sizeof q->chain;
     if (!proj_mot_get(&q->motion, b + pos) || !proj_motion_ids(&q->motion, np) || !chain_valid(&q->chain) ||
         !motion_valid(&q->motion)) return 0;
-    for (t = 0; t < PROJ_NT; t++) {
-        if (v7)
+    if (v7)
+        for (t = 0; t < PROJ_NT; t++)
             memcpy(q->fm6[t], FM6_INIT, FM6_PACKED);
-        else
-            for (i = 0; i < FM6_PACKED; i++)
-                q->fm6[t][i] = b[end + t * FM6_PACKED + i] & 0x7Fu;
+    else {
+        memcpy(q->fm6, b + end, PROJ_NT * FM6_PACKED);
+        proj_fm6_fix(q, PROJ_NT);
     }
     proj_power_on(q, PROJ_NT);
-    {
-        char n[PROJ_NAME_LEN + 1u];
-        memcpy(q->name, n, proj_name_get(n, b + name_off));
-    }
+    proj_name_put(q->name, b + name_off);
     proj_ent_none(q);
     q->sum = proj_sum(q); proj_drums_to_part(q); proj_phys(q);
     return 1;
@@ -1003,11 +1025,8 @@ static void proj_ent_none(project_t *q)          /* a project of a format before
 static int proj_pack4(project_store_t *out, const project_t *q)
 {
     uint8_t *b = out->raw;
-    uint32_t pos = PROJ_ENT4, t, e, n, sum;
-    for (t = 0; t < NTRK; t++)
-        for (e = 0; e < FM6_PACKED; e++)
-            if (q->fm6[t][e] > 127u) return 0;
-    if (!proj_ent_ok(q)) return 0;
+    uint32_t pos = PROJ_ENT4, t, e, n;
+    if (!proj_fm6_ok(q, NTRK) || !proj_ent_ok(q)) return 0;
     memset(out, 0, sizeof *out); memcpy(b, &PROJ_SKF4.magic, 4); memcpy(b + 4, &PROJ_SKF4.size, 4);
     b[8] = PROJ_LAYOUT4;
     for (t = 0; t < NTRK; t++)
@@ -1032,15 +1051,12 @@ static int proj_pack4(project_store_t *out, const project_t *q)
         if (!(n = sid_put(b + pos, q->t[t].p))) return 0;
         pos += n;
     }
-    {
-        char nm[PROJ_NAME_LEN + 1u];
-        memcpy(b + PROJ_NAME_AT(&PROJ_SKF4), nm, proj_name_get(nm, (const uint8_t *)q->name));
-    }
-    sum = proj_hash(b, PROJ_STORE4 - 4u); memcpy(b + PROJ_STORE4 - 4u, &sum, 4);
+    proj_name_put(b + PROJ_NAME_AT(&PROJ_SKF4), q->name);
+    proj_seal(b, PROJ_STORE4);
     return 1;
 }
 /* (2.0) an SKF4 record (its magic and size checked: proj_fmt_of) -> q; 0 if it is not one this firmware reads */
-static int proj_unpack4(project_t *q, const uint8_t *b)
+static __attribute__((noinline)) int proj_unpack4(project_t *q, const uint8_t *b)
 {
     uint32_t pos = PROJ_ENT4, end = PROJ_NAME_AT(&PROJ_SKF4), t, e, n, sum;
     memcpy(&sum, b + PROJ_STORE4 - 4u, 4);
@@ -1063,9 +1079,9 @@ static int proj_unpack4(project_t *q, const uint8_t *b)
         q->dx_on = 1;
     }
     pos += 1u + sizeof q->dx;
-    for (t = 0; t < NTRK; t++)
-        for (e = 0; e < FM6_PACKED; e++)
-            q->fm6[t][e] = b[pos++] & 0x7Fu;
+    memcpy(q->fm6, b + pos, sizeof q->fm6);
+    proj_fm6_fix(q, NTRK);
+    pos += sizeof q->fm6;
     for (e = 0; e < G_COUNT; e++)
         q->g[e] = GP[e].def;
     if (!(n = gsid_get(q->g, b + pos, end - pos))) return 0;
@@ -1078,8 +1094,7 @@ static int proj_unpack4(project_t *q, const uint8_t *b)
         q->t[t].user = b[pos + 2u] <= UP_SLOTS ? b[pos + 2u] : 0u;   /* ((#20) past the slots: none, the project still loads) */
         pos += 3u;
         if (q->t[t].engine >= NENGINES) return 0;
-        for (e = 0; e < P_COUNT; e++)
-            q->t[t].p[e] = param_desc_of(q->t[t].engine, e)->def;
+        proj_defs(q->t[t].engine, q->t[t].p);
         if (!(n = sid_get(q->t[t].p, b + pos, end - pos))) return 0;
         pos += n;
 #if FELUCCA_LEGACY
@@ -1090,10 +1105,7 @@ static int proj_unpack4(project_t *q, const uint8_t *b)
 #if FELUCCA_LEGACY
     chain_defaults(&q->chain);
 #endif
-    {
-        char nm[PROJ_NAME_LEN + 1u];
-        memcpy(q->name, nm, proj_name_get(nm, b + end));
-    }
+    proj_name_put(q->name, b + end);
     q->sum = proj_sum(q);
     return 1;
 }
@@ -1103,13 +1115,9 @@ static int proj_unpack4(project_t *q, const uint8_t *b)
 static int proj_pack2(project_store_t *out, const project_t *q, const proj_fmt_t *f)
 {
     uint8_t *b = out->raw;
-    uint32_t pos = 68u, t, i, sum;
+    uint32_t pos = 68u, t;
     if (f == &PROJ_SKF4) return proj_pack4(out, q);
-    if (f->nt > NTRK || f->sc > PROJ_SCENES) return 0;
-    for (t = 0; t < f->nt; t++)
-        for (i = 0; i < FM6_PACKED; i++)
-            if (q->fm6[t][i] > 127u) return 0;
-    if (!proj_ent_ok(q)) return 0;
+    if (f->nt > NTRK || f->sc > PROJ_SCENES || !proj_fm6_ok(q, f->nt) || !proj_ent_ok(q)) return 0;
     memset(out, 0, sizeof *out); memcpy(b, &f->magic, 4); memcpy(b + 4, &f->size, 4);
     memcpy(b + 8, q->g, 2u * PROJ_NG_V2); b[62] = q->sel; b[63] = q->parts; b[64] = q->phys; b[65] = q->song;
     b[66] = PROJ_NP;
@@ -1144,11 +1152,8 @@ static int proj_pack2(project_store_t *out, const project_t *q, const proj_fmt_t
         memcpy(b + PROJ_DX_AT(f) + 1u, q->dx, sizeof q->dx);
     }
     memcpy(b + PROJ_FM6_AT(f), q->fm6, f->nt * FM6_PACKED);
-    {
-        char n[PROJ_NAME_LEN + 1u];
-        memcpy(b + PROJ_NAME_AT(f), n, proj_name_get(n, (const uint8_t *)q->name));
-    }
-    sum = proj_hash(b, f->size - 4u); memcpy(b + f->size - 4u, &sum, 4);
+    proj_name_put(b + PROJ_NAME_AT(f), q->name);
+    proj_seal(b, f->size);
     return 1;
 }
 /* how many entries of the saved projects (the SKF2, SKF3 and SKF4 slots) name pattern id (bank.c pat_refs) */
@@ -1170,14 +1175,18 @@ static uint32_t proj_slot_refs(uint32_t id)
     }
     return n;
 }
-/* an SKF2 or SKF3 record (format f) -> q (no steps, no motion: the patterns hold them); f->nt tracks, the rest as at
- * power-on (an SKF2's scenes leave T5, T6 as they are: bank.c scene_trk). (2.0) SKF4: proj_unpack4 */
-static int proj_unpack2(project_t *q, const uint8_t *b, const proj_fmt_t *f)
+/* an SKF2 or SKF3 record (format f; magic and size checked by proj_fmt_of) -> q (no steps, no motion: the patterns
+ * hold them); f->nt tracks, the rest as at power-on (an SKF2's scenes leave T5, T6 as they are: bank.c scene_trk).
+ * (2.0) SKF4: proj_unpack4; without FELUCCA_LEGACY, only SKF3 reaches here */
+static __attribute__((noinline)) int proj_unpack2(project_t *q, const uint8_t *b, const proj_fmt_t *f)
 {
-    uint32_t pos = 68u, t, i, magic, size, sum, np = b[66];
+    uint32_t pos = 68u, t, i, sum, np = b[66];
     if (f == &PROJ_SKF4) return proj_unpack4(q, b);
-    memcpy(&magic, b, 4); memcpy(&size, b + 4, 4); memcpy(&sum, b + f->size - 4u, 4);
-    if (f->nt > NTRK || f->sc > PROJ_SCENES || magic != f->magic || size != f->size ||
+#if !FELUCCA_LEGACY
+    f = &PROJ_SKF3;
+#endif
+    memcpy(&sum, b + f->size - 4u, 4);
+    if (f->nt > NTRK || f->sc > PROJ_SCENES ||
         sum != proj_hash(b, f->size - 4u) || np < 8u || np > P_COUNT ||
         68u + f->nt * (np + 2u + NENT * 2u + 1u) + f->sc > PROJ_HEAD_END(f))
         return 0;
@@ -1192,7 +1201,7 @@ static int proj_unpack2(project_t *q, const uint8_t *b, const proj_fmt_t *f)
         for (i = 0; i < np; i++) { if (b[pos] > 191u) return 0; values[i] = (int16_t)b[pos++] - 64; }
         q->t[t].engine = b[pos++]; q->t[t].preset = b[pos++];
         if (q->t[t].engine >= NENGINES) return 0;
-        for (i = 0; i < P_COUNT; i++) def[i] = param_desc_of(q->t[t].engine, i)->def;
+        proj_defs(q->t[t].engine, def);
         params_by_count(q->t[t].p, values, np, def);
 #if FELUCCA_LEGACY
         for (i = 0; i < NSTEP; i++)
@@ -1217,14 +1226,12 @@ static int proj_unpack2(project_t *q, const uint8_t *b, const proj_fmt_t *f)
 #if FELUCCA_LEGACY
     chain_defaults(&q->chain);
 #endif
-    for (t = 0; t < f->nt; t++)
-        for (i = 0; i < FM6_PACKED; i++)
-            q->fm6[t][i] = b[PROJ_FM6_AT(f) + t * FM6_PACKED + i] & 0x7Fu;
+    memcpy(q->fm6, b + PROJ_FM6_AT(f), f->nt * FM6_PACKED);
+    proj_fm6_fix(q, f->nt);
+#if FELUCCA_LEGACY
     proj_power_on(q, f->nt);
-    {
-        char n[PROJ_NAME_LEN + 1u];
-        memcpy(q->name, n, proj_name_get(n, b + PROJ_NAME_AT(f)));
-    }
+#endif
+    proj_name_put(q->name, b + PROJ_NAME_AT(f));
     q->sum = proj_sum(q);
 #if FELUCCA_LEGACY
     proj_drums_to_part(q); proj_phys(q);           /* ((2.0) SKF3 is always PROJ_PARTS, PROJ_PHYS: SKF2 of before) */
@@ -1259,6 +1266,10 @@ static void proj_legacy_drums(track_t *t)
 }
 #endif
 
+/* settings + learned panel table: one flash object. The flash copy wins at
+ * boot (the .noinit copies are garbage after a power-off). */
+#include "settings_persist.c"
+
 static project_t proj_scratch;              /* decoded main-loop work, never audio ISR */
 static char proj_name[PROJ_NAME_LEN + 1u]    /* the name of the music as it is now (loaded, saved, the editor's */
     __attribute__((section(".pool")));       /* runtime restore); "" = none. A save takes it unless one is given */
@@ -1266,11 +1277,16 @@ static char proj_name[PROJ_NAME_LEN + 1u]    /* the name of the music as it is n
 static uint8_t proj_cur = PROJ_NO_SLOT;      /* the slot the music was loaded from or last saved to (a rename of it
                                               * renames the music too); PROJ_NO_SLOT none (the editor's restore) */
 static union {                               /* serialized main-loop work; no retained expansion */
-    project_store_t s;
+    struct {
+        project_store_t project;
+#if !FELUCCA_LEGACY
+        sks_t settings;                         /* backup capture: retained alongside SKF4 */
+#endif
+    } capture;
     uint8_t raw[3840];                         /* (the staging of a backup object, up to a storage object: editor_backup.c) */
 } proj_wire_u;
-#define proj_wire (proj_wire_u.s)
-static uint8_t proj_wire_gen;                /* +1 whenever proj_wire is rewritten (a backup's runtime copy lives there) */
+#define proj_wire (proj_wire_u.capture.project)
+static uint32_t proj_wire_gen;                /* +1 whenever proj_wire is rewritten (a backup's runtime copy lives there) */
 
 #if FELUCCA_LEGACY
 static void proj_steps(step_t *s)            /* a loaded sequence stays inside its fixed fields */
@@ -1381,6 +1397,12 @@ static void project_capture(project_t *p)
     p->sum = proj_sum(p);
 }
 
+static void proj_name_set(char dst[PROJ_NAME_LEN], const char *src)
+{
+    uint32_t n = str_len(src);
+    memset(dst, 0, PROJ_NAME_LEN);
+    memcpy(dst, src, n < PROJ_NAME_LEN ? n : PROJ_NAME_LEN);
+}
 /* the music as it is now -> slot, named `name` (0: the current name; "" none); 0 saved, nonzero refused or failed.
  * The current name becomes the saved one */
 static void project_clean(void);
@@ -1397,31 +1419,23 @@ static int project_save_as(uint32_t slot, const char *name)
         return kr;
     }
     project_capture(p);
-    if (name) {
-        memset(p->name, 0, sizeof p->name);
-        memcpy(p->name, name, str_len(name) < PROJ_NAME_LEN ? str_len(name) : PROJ_NAME_LEN);
-    }
+    if (name)
+        proj_name_set(p->name, name);
     proj_wire_gen++;
     if (!proj_pack2(&proj_wire, p, PROJ_SKF)) { ui_message("SAVE FORMAT ERROR"); return 2; }
-
 #if FELUCCA_FLASH
-    if (flash_ok) {
-        if (st_save(OBJ_PROJECT0 + (slot & 3u), &proj_wire, PROJ_SKF->size)) {
-            ui_message("SAVE ERROR");
-            return 2;
-        }
-        memcpy(&proj_slot[slot & 3u], &proj_wire, sizeof proj_wire);
-        proj_name_get(proj_name, (const uint8_t *)p->name);
-        proj_cur = (uint8_t)(slot & 3u);
-        project_clean();
-        ui_message("SAVED");
-        return 0;
+    if (flash_ok && st_save(OBJ_PROJECT0 + (slot & 3u), &proj_wire, PROJ_SKF->size)) {
+        ui_message("SAVE ERROR");
+        return 2;
     }
 #endif
     memcpy(&proj_slot[slot & 3u], &proj_wire, sizeof proj_wire);
     proj_name_get(proj_name, (const uint8_t *)p->name);
     proj_cur = (uint8_t)(slot & 3u);
     project_clean();
+#if FELUCCA_FLASH
+    if (flash_ok) { ui_message("SAVED"); return 0; }
+#endif
     ui_message("SAVED UNTIL POWER OFF");
     return 0;
 }
@@ -1459,8 +1473,7 @@ static int project_rename(uint32_t slot, const char *name)
         ui_message(proj_old(slot) ? "OLD FORMAT" : "EMPTY SLOT");
         return 1;
     }
-    memset(p->name, 0, sizeof p->name);
-    memcpy(p->name, name, str_len(name) < PROJ_NAME_LEN ? str_len(name) : PROJ_NAME_LEN);
+    proj_name_set(p->name, name);
     proj_wire_gen++;
 #if FELUCCA_LEGACY
     if (!(f ? proj_pack2(&proj_wire, p, f) : proj_pack(&proj_wire, p))) { ui_message("SAVE FORMAT ERROR"); return 2; }
@@ -1487,6 +1500,20 @@ static int project_rename(uint32_t slot, const char *name)
     return 0;
 }
 
+static void proj_rt_clear(void)                        /* stop sequencer & clear runtime motion (leaves audio IRQs off) */
+{
+    transport_req = 2;
+    panic_req = (1u << NTRK) - 1u;
+    fm1_irq_off();                                      /* the audio ISR must not see half a project */
+    seq_stop();
+    launch_drop();                                      /* (Skiff) the bank's staged patterns: not over it (launch.c) */
+    transport_req = 0;
+    memset(&motion, 0, sizeof motion);                  /* ((2.0) the patterns hold it: each track's, as it loads) */
+    memset(motion_active, 0, sizeof motion_active);
+    motion_base_valid = 0;
+    motion_lost = 0;
+    scene_forget();
+}
 static int project_restore_runtime(const project_t *input)
 {
     project_t *p = &proj_scratch;
@@ -1499,27 +1526,16 @@ static int project_restore_runtime(const project_t *input)
     proj_fm4(p);                                        /* .. that had DIGITAL tracks */
     proj_perc(p);                                       /* .. or SAMPLE PERC tracks */
 #endif
-    transport_req = 2;
-    panic_req = (1u << NTRK) - 1u;
-    fm1_irq_off();                                      /* the audio ISR must not see half a project */
-    seq_stop();
-    launch_drop();                                      /* (Skiff) the bank's staged patterns: not over it (launch.c) */
-    transport_req = 0;
+    proj_rt_clear();
 #if FELUCCA_LEGACY
     motion = p->motion;
-#else
-    memset(&motion, 0, sizeof motion);                  /* ((2.0) the patterns hold it: each track's, as it loads) */
 #endif
-    memset(motion_active, 0, sizeof motion_active);
-    motion_base_valid = 0;
     memcpy(lists.ent, p->ent, sizeof lists.ent);       /* (phase 5) the lists; the tracks on no pattern yet */
     memcpy(lists.snd, p->snd, sizeof lists.snd);       /* ((2.0, #30) the entries' sounds) */
     memcpy(lists.cur, p->cur, sizeof lists.cur);
     lists.song = p->song;
     memcpy(lists.scene, p->scene, sizeof lists.scene);
-    scene_forget();
     memset(trk_pid, 0, sizeof trk_pid);
-    motion_lost = 0;
     for (i = 0; i < G_COUNT; i++)                       /* ((Skiff U3, R8) not the unit's CLOCK MIDI IN TUNE: ui.c) */
         if (i != G_SLOT && i != G_LOAD && i != G_SAVE && (unit_g_adopt || !unit_g_id(i)))
             song.g[i] = (int16_t)clamp(p->g[i], GP[i].min, GP[i].max);
@@ -1591,12 +1607,17 @@ static int project_restore_runtime(const project_t *input)
 }
 static void project_load(uint32_t slot)
 {
+    int ok;
     mom_back(0);                                  /* ((1.3) MOMENTARY: the values as they were, then the load) */
     memset(drum_mute, 0, sizeof drum_mute);       /* ((1.3) the DRUM lanes' mutes, performance state) */
+    ok = proj_import(&proj_scratch, &proj_slot[slot & 3u], sizeof(project_store_t));
 #if FELUCCA_FLASH
-    if (flash_ok && !proj_import(&proj_scratch, &proj_slot[slot & 3u], sizeof(project_store_t))) proj_fetch(slot);
+    if (!ok && flash_ok) {
+        proj_fetch(slot);
+        ok = proj_import(&proj_scratch, &proj_slot[slot & 3u], sizeof(project_store_t));
+    }
 #endif
-    if (!proj_import(&proj_scratch, &proj_slot[slot & 3u], sizeof(project_store_t))) {
+    if (!ok) {
         ui_message(proj_old(slot) ? "OLD FORMAT" : "EMPTY SLOT");   /* ((2.0) converted by the editor's Restore) */
         return;
     }
@@ -1614,9 +1635,6 @@ static void project_load(uint32_t slot)
     }
 }
 
-/* settings + learned panel table: one flash object. The flash copy wins at
- * boot (the .noinit copies are garbage after a power-off). */
-#include "settings_persist.c"
 #if FELUCCA_FLASH && FELUCCA_SLICE
 #include "slice_store.c"                          /* SLICE's MAN slices, kept in the user slots */
 #endif
@@ -1894,18 +1912,8 @@ static void project_new(void)
         ui_way("PATTERNS FULL", WAY_PATTERNS);
         return;
     }
-    transport_req = 2;
-    panic_req = (1u << NTRK) - 1u;
-    fm1_irq_off();
-    seq_stop();
-    launch_drop();
-    transport_req = 0;
-    memset(&motion, 0, sizeof motion);
-    memset(motion_active, 0, sizeof motion_active);
-    motion_base_valid = 0;
-    motion_lost = 0;
+    proj_rt_clear();
     lists_clear();
-    scene_forget();
     for (i = 0; i < G_COUNT; i++)
         if (i != G_SLOT && i != G_LOAD && i != G_SAVE && !unit_g_id(i))
             song.g[i] = GP[i].def;

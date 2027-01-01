@@ -100,7 +100,7 @@ static void cr_blade(int32_t x, int32_t y, int32_t w, int32_t h, uint16_t c)
     if (w > 2) {
         cv_rect(x + 1, y, w - 2, h, c);
         cv_rect(x + 1, y, w - 2, 1, ux_mix(c, T_TEXT, 50));
-        cv_rect(x + w - 1, y + h / 2, 1, 1, c);
+        cv_pset(x + w - 1, y + h / 2, c);
     }
 }
 
@@ -108,7 +108,7 @@ static void cr_blade(int32_t x, int32_t y, int32_t w, int32_t h, uint16_t c)
 static void cr_leader(int32_t x0, int32_t x1, int32_t y)
 {
     for (; x0 < x1; x0 += 3)
-        cv_rect(x0, y, 1, 1, T_DIM);
+        cv_pset(x0, y, T_DIM);
 }
 
 /* REC: a blood drop (the selected track armed: full; another: its outline); 7 x 9 */
@@ -155,8 +155,8 @@ static void cr_dots(int32_t x0, int32_t y0, int32_t cw, int32_t ch, const uint8_
     int32_t k;
     for (i = 0; i + 1u < n; i++)
         for (k = (lv[i] > lv[i + 1u] ? lv[i] : lv[i + 1u]) + 1; k < floor; k++) {
-            cv_rect(x0 + (int32_t)i * cw + cw / 2 - 1, y0 + k * ch + ch / 4, 1, 1, c);
-            cv_rect(x0 + (int32_t)i * cw + cw / 2 - 1, y0 + k * ch + ch * 3 / 4, 1, 1, c);
+            cv_pset(x0 + (int32_t)i * cw + cw / 2 - 1, y0 + k * ch + ch / 4, c);
+            cv_pset(x0 + (int32_t)i * cw + cw / 2 - 1, y0 + k * ch + ch * 3 / 4, c);
         }
 }
 
@@ -210,7 +210,7 @@ static void cr_glyph(int32_t x, int32_t y, uint32_t g, uint16_t c)
     for (r = 0; r < 5; r++)
         for (k = 0; k < 3; k++, b <<= 1)
             if (b & 040000u)
-                cv_rect(x + k, y + r, 1, 1, c);
+                cv_pset(x + k, y + r, c);
 }
 static void cr_creature(int32_t x, int32_t y, const uint8_t *art, int32_t lv, uint16_t eye, int muted, uint32_t rnd)
 {

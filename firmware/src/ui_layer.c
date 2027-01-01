@@ -100,7 +100,7 @@ static struct {
 #define LY_BPM (2u * NTRK)             /* lys.v: the BPM's */
 #define LY_QUIET_MS 250u
 
-static int layer_allowed(void) { return !ui.menu && !ui.confirm && !ui.uboot && !name_on(); }
+static int layer_allowed(void) { return !ui.menu && !ui.confirm && !ui.uboot && !name_on() && !fr.on; }
 static uint32_t ly_bit(uint32_t l) { return 1u << panel.btn[LAYERS[l].btn]; }
 /* a layer's button held opens it, on every page ((Skiff U2) SEQ's too); REC's never (it arms on its press: SHIFT + REC) */
 static int ly_avail(uint32_t l) { return l != LAYER_REC; }
@@ -344,7 +344,7 @@ static void layer_tap(uint32_t l)
     (void)page_tap(LAYERS[l].btn);                      /* ((Skiff U2) REC is no layer button: its press arms, ui_input) */
     if (!((layer_seen >> l) & 1u) && ui.msg_t == m && !ui.confirm && !ui.menu && !ui_hints_off) {
         ui_say("HOLD [", KC[LY_KC[l]].label);
-        str_cpy(ui.msg + str_len(ui.msg), "]: SHORTCUTS", sizeof ui.msg - str_len(ui.msg));   /* ((Skiff U4) was QUICK) */
+        str_cat(ui.msg, "]: SHORTCUTS", sizeof ui.msg);   /* ((Skiff U4) was QUICK) */
         ui.msg_t = 130;                                 /* ~2 s ((Skiff U1) longer than a message, MSG_T) */
     }
 }
@@ -352,7 +352,7 @@ static void layer_tap(uint32_t l)
 /* EDIT: a sound load in the layer. The first one takes the undo copy as the track is now (when the layer
  * opened, unless KNOB 2 / 3 had loaded already), so OCT- and SAVE held go back to it */
 static uint32_t snd_id(void) { return TSEL->eng_req | (uint32_t)TSEL->preset << 8 | (uint32_t)TSEL->user << 16; }
-static void edit_load(uint32_t e, int32_t step)
+static __attribute__((noinline)) void edit_load(uint32_t e, int32_t step)
 {
     uint32_t id = snd_id();
     if (!lys.loaded)
@@ -369,7 +369,7 @@ static void edit_load(uint32_t e, int32_t step)
 }
 
 /* GLO TAP: from the third tap the tempo of the taps (the last 4); 2 s without one starts over. INT clock only */
-static void glo_tap(void)
+static __attribute__((noinline)) void glo_tap(void)
 {
     uint32_t n = lys.ntap, i;
     if (song.g[G_CLOCK]) {
@@ -434,7 +434,7 @@ static void tools_key(uint32_t p)
 
 /* REC: CLEAR, the selected track's steps and automation (and ARP's latched chord): one undo (SAVE held), no dialog,
  * as SEQ TOOLS' CLEAR (up to 1.1.4 REC held on SEQ asked first, CF_CLEAR_SEQ). Its own undo copy (not a sound load's) */
-static void rec_clear(void)
+static __attribute__((noinline)) void rec_clear(void)
 {
     track_t *t = TSEL;
     if (seq_is_empty(t) && !motion_count(t)) {
@@ -442,12 +442,7 @@ static void rec_clear(void)
         return;
     }
     undo.keep = 0;
-    undo_label = "CLEAR";
-    load_begin(t, UNDO_PAT);
-    track_defaults_steps(t);
-    load_end(t);
-    t->nheld = 0;
-    t->arp_phys = 0;
+    clear_track_steps(t);
     ui_message("SEQUENCE CLEARED");
     if (!lys.loaded)                                    /* (the first one: how to take it back) */
         str_cpy(ui.msg2, "HOLD [SAVE]: UNDO", sizeof ui.msg2);
@@ -659,8 +654,7 @@ static void layer_knob(uint32_t k, int32_t s)
     } else if (l == LAYER_PERF) {                       /* (Skiff) KNOB 1..4: throws, CUT VERB DLY DRV (throw.c) */
         const param_desc_t *d = track_desc(TSEL, throw_id(TSEL, k));
         throw_turn(song.sel, k, accel(EN_K1 + k, s, d->max - d->min));
-        ui.hot_col = (uint8_t)k;
-        ui.hot_t = 40;
+        hot_col_set(k);
     } else if (l == LAYER_REC) {                        /* CLICK, COUNT-IN, LEVEL, (Skiff) FEEL */
         if (k < 3u)
             rec_set(k, (uint32_t)clamp((int32_t)rp_get(RL_F[k]) + s, 0, 2));
@@ -913,30 +907,30 @@ static uint16_t lc_box(int32_t x, int32_t y, int32_t w, int32_t h, uint16_t fill
 }
 static void lcell(int32_t x, int32_t y, int32_t h, const char *note, uint32_t icon, const char *name, uint32_t st)
 {
-    uint16_t ink, fill = lc_fill(st, &ink), idle = fill == T_RAISE;
-    int32_t in = lc_w < 40 ? 3 : 5;                        /* ((Skiff phase 9) FX's 30 px cells: the note and a REPEAT's
+    int32_t w = lc_w, in = w < 40 ? 3 : 5;                 /* ((Skiff phase 9) FX's 30 px cells: the note and a REPEAT's
                                                             * division 3 px in, apart) */
-    fill = lc_box(x, y, lc_w, h, fill);
+    uint16_t ink, fill = lc_fill(st, &ink), idle = fill == T_RAISE;
+    fill = lc_box(x, y, w, h, fill);
     if (note)                                              /* (a 28 px cell, SEQ TOOLS: y + 1, Barlow's 10 px capitals */
         cv_text_on(x + in, y + (h > 24 && h <= 30 ? 1 : 3), &AF_S, note, idle ? T_MID : ink, fill);   /* clear its name) */
     if (h > 30) {
-        GFX_HOOK_ALIGN(x, 0, x + lc_w, 0, AL_H, "FX cell icon centred across");
-        cv_icon_on(x + (lc_w - 24) / 2, y + h - 25, 24, icon, ink, fill);   /* (its ink: rows 3 .. 20 of 24) */
+        GFX_HOOK_ALIGN(x, 0, x + w, 0, AL_H, "FX cell icon centred across");
+        cv_icon_on(x + (w - 24) / 2, y + h - 25, 24, icon, ink, fill);   /* (its ink: rows 3 .. 20 of 24) */
         if (name)
-            cv_text_r(x + lc_w - in, y + 3, &AF_S, name, ink, fill);
+            cv_text_r(x + w - in, y + 3, &AF_S, name, ink, fill);
     } else if (h > 24) {                                   /* SEQ TOOLS: the icon (12 px) over the name, 2 px between, */
         int32_t b[4], t;                                   /* centred by ink (the icon at a side) */
         icon_ink(12, icon, b);
         t = y + HALF_UP(h - (14 + AF_S_CAP_H - b[1])) - b[1];
         GFX_HOOK_ALIGN(0, y, 0, y + h, AL_V | AL_N(2), "layer cell icon + name centred up/down");
-        cv_icon_on(note ? x + lc_w - 17 : x + 5, t, 12, icon, ink, fill);
-        GFX_HOOK_ALIGN(x, 0, x + lc_w, 0, AL_H | AL_PASS, "layer cell icon / name centred across");
-        cv_text_in(x, t + 14 - AF_S_CAP_Y, lc_w, &AF_S, name, ink, fill);
+        cv_icon_on(note ? x + w - 17 : x + 5, t, 12, icon, ink, fill);
+        GFX_HOOK_ALIGN(x, 0, x + w, 0, AL_H | AL_PASS, "layer cell icon / name centred across");
+        cv_text_in(x, t + 14 - AF_S_CAP_Y, w, &AF_S, name, ink, fill);
     } else {                                               /* a key's row: the icon and the name on its middle */
         GFX_HOOK_ALIGN(0, y, 0, y + h, AL_V, "layer key cell icon / name centred up/down");
         cv_icon_in(x + 3, y, 0, h, 12, icon, ink, fill);
         GFX_HOOK_ALIGN(0, y, 0, y + h, AL_V, "layer key cell icon / name centred up/down");
-        cv_text_r(x + lc_w - 3, y + CAP_IN(S, h), &AF_S, name, ink, fill);
+        cv_text_r(x + w - 3, y + CAP_IN(S, h), &AF_S, name, ink, fill);
     }
 }
 static void bnote(char *n, uint32_t t) { n[0] = B_NOTE[t]; n[1] = '#'; n[2] = 0; }
@@ -1080,7 +1074,7 @@ static void perf_cell(int32_t x, int32_t y, const char *s, uint32_t st, uint16_t
         cv_rect(x + ink_in(&AF_S, s, PR_W) + b[0], ty + PR_TH - 2, b[2] - b[0], 1, lc);
     }
 }
-static void layer_perf(void)
+static __attribute__((noinline)) void layer_perf(void)
 {
     int blocks = 1;                                   /* ponytail: FLAT and LINE retired (U2); U3's six rows redraw this */
     uint16_t g0 = blocks ? T_BG : T_SURF;
@@ -1094,7 +1088,9 @@ static void layer_perf(void)
         int band = k == song.sel % NTRK, cb = band && blocks, muted = trk[k].p[P_MUTE] != 0;
         uint16_t col = T_TRK(k), g = cb ? col : band ? T_RAISE : g0;
         uint16_t tile = cb ? T_INK : muted ? T_DIM : col;   /* (on the band: the M says it) */
+        uint16_t dc = cb ? ux_mix(col, T_INK, 55) : T_DIM;
         uint32_t cur = bank_cur(k), nx = bank_next(k);
+        uint8_t arm = mute_arm[k];
         char d[2] = {(char)('1' + k), 0};
         if (cb && ux.neon) {                          /* (Skiff N3) NEON: the band its colour into violet; a muted row */
             uint16_t st[2] = {col, ux_mix(col, NE_VIOLET, 70)};   /* in snow */
@@ -1113,11 +1109,11 @@ static void layer_perf(void)
             char s[2] = {(char)('A' + p), 0};
             uint32_t st = p == nx ? PC_NEXT : p == cur ? PC_ON : ent_on(k, p) ? PC_KEPT : PC_EMPTY;
             perf_cell(PR_X(p), y, s, st, st == PC_ON ? tile : cb ? T_INK : col, cb ? col : muted ? T_TEXT : T_INK,
-                      cb ? T_INK : T_MID, cb ? ux_mix(col, T_INK, 55) : T_DIM, g, 0);   /* (on DIM: TEXT, the far end
+                      cb ? T_INK : T_MID, dc, g, 0);   /* (on DIM: TEXT, the far end
                                                      * from it in every palette) */
         }
-        if (muted || mute_arm[k]) {
-            if (mute_arm[k])
+        if (muted || arm) {
+            if (arm)
                 cv_frame(PR_X(16), ty, PR_W, PR_TH, cb ? T_INK : T_REC);
             GFX_HOOK_ALIGN(PR_X(16), ty, PR_X(16) + PR_W, ty + PR_TH, AL_HV, "perform cell letter centred");
             cv_text_in(PR_X(16), ty + CAP_IN(S, PR_TH), PR_W, &AF_S, "M", cb ? T_INK : muted ? T_REC : T_MID, g);
@@ -1205,8 +1201,8 @@ static void layer_seq(void)
         n[0] = W_NOTE[p];
         str_cpy(nm, TL_NAME[p], sizeof nm);
         if (p >= TL_LCLR) {                             /* the lane's: "CLR BD" */
-            str_cpy(nm + str_len(nm), " ", 2);
-            str_cpy(nm + str_len(nm), drum_lane_abbr(TSEL, ui.lane), sizeof nm - str_len(nm));
+            str_cat(nm, " ", sizeof nm);
+            str_cat(nm, drum_lane_abbr(TSEL, ui.lane), sizeof nm);
         }
         lcell(LC_X(p % 4u), 4 + 32 * (int32_t)(p / 4u), 28, n, TL_ICON[p], nm, st);
     }
@@ -1272,23 +1268,19 @@ static void layer_cards(uint32_t l)
     const char *unit;
     uint32_t c;
     if (l == LAYER_FX) {                                /* FILTER CRUSH THROW DEPTH */
+        static const char *const FX_LBL[4] = {"CRUSH", "THROW", "SHIMR", "DEPTH"};
+        static const uint8_t FX_ICO[4] = {ICON_BITS, ICON_DELAY, ICON_FEEDBACK, ICON_MIX};
         int32_t m = perf_k[0];
         fmt_int(val, m < 0 ? -m : m);
         draw_column(0, "FILTER", m ? val : "OFF", m < 0 ? "LP" : m > 0 ? "HP" : "", m ? VR_LIVE : VR_DIM, (m + 100) * 5,
                     ICON_CUTOFF);
-        fmt_int(val, perf_k[1]);
-        draw_column(1, "CRUSH", perf_k[1] ? val : "OFF", perf_k[1] ? "%" : "", perf_k[1] ? VR_LIVE : VR_DIM,
-                    perf_k[1] * 10, ICON_BITS);
-        fmt_int(val, perf_k[2]);
-        draw_column(2, "THROW", perf_k[2] ? val : "OFF", perf_k[2] ? "%" : "", perf_k[2] ? VR_LIVE : VR_DIM,
-                    perf_k[2] * 10, ICON_DELAY);
-        if (perf_harm_on()) {                           /* OCT UP / DN playing: KNOB 4 is its shimmer (SHIMR) */
-            fmt_int(val, perf_k[3]);
-            draw_column(3, "SHIMR", perf_k[3] ? val : "OFF", perf_k[3] ? "%" : "", perf_k[3] ? VR_LIVE : VR_DIM,
-                        perf_k[3] * 10, ICON_FEEDBACK);
-        } else {
-            fmt_int(val, 100 - perf_k[3]);
-            draw_column(3, "DEPTH", val, "%", VR_LIVE, (100 - perf_k[3]) * 10, ICON_MIX);
+        for (c = 1u; c < 4u; c++) {
+            int depth = c == 3u && !perf_harm_on();
+            int32_t v = depth ? 100 - perf_k[3] : perf_k[c];
+            uint32_t ti = depth ? 3u : c - 1u;
+            fmt_int(val, v);
+            draw_column(c, FX_LBL[ti], v || depth ? val : "OFF", v || depth ? "%" : "",
+                        v || depth ? VR_LIVE : VR_DIM, v * 10, FX_ICO[ti]);
         }
     } else if (l == LAYER_GLO) {                        /* the four tracks' LEVEL (the track's icon; muted: dim; */
         for (c = 0; c < 4u; c++) {                      /* (Skiff phase 6) the four shown, ui.c trk_top) */
@@ -1301,15 +1293,17 @@ static void layer_cards(uint32_t l)
         engine_columns();
     } else if (l == LAYER_PERF) {                       /* (Skiff) the throws as the B mockup shows them: how far */
         static const char *const TL[4] = {0, "REVERB", "DELAY", "DIST"};   /* each is out now (+0 at rest, in the knob's */
+        const track_t *t = TSEL;
         for (c = 0; c < 4u; c++) {                      /* steps), the gauge from its middle; KNOB 1 the sound's own */
-            uint32_t id = throw_id(TSEL, c);            /* label (throw.c) */
-            const param_desc_t *d = track_desc(TSEL, id);
-            int out;
-            int32_t o = throw_value(song.sel, c, &out) - TSEL->p[id], r = d->max - d->min;
-            char val[12] = {o < 0 ? '-' : '+'};
+            uint32_t id = throw_id(t, c), ti = (song.sel % NTRK) * 4u + c;   /* label (throw.c) */
+            const param_desc_t *d = track_desc(t, id);
+            int out = ((thr_out >> ti) & 1u) && thr[ti].id == id;
+            int32_t v = t->p[id], r = d->max - d->min;
+            int32_t o = out ? clamp(v + thr_whole(thr[ti].off), d->min, d->max) - v : 0;
+            val[0] = o < 0 ? '-' : '+';
             fmt_int(val + 1, o < 0 ? -o : o);
             draw_column(c, c ? TL[c] : d->label, val, "", out ? VR_ACCENT : VR_LIVE, 500 + o * 500 / (r ? r : 1),
-                        param_icon(d, TSEL->p[id]));
+                        param_icon(d, v));
         }
     } else if (l == LAYER_REC) {                        /* CLICK COUNT-IN LEVEL, (Skiff) FEEL */
         for (c = 0; c < 3u; c++) {
@@ -1318,13 +1312,15 @@ static void layer_cards(uint32_t l)
         }
         draw_column(3, "FEEL", rec_feel ? "ON" : "OFF", "", rec_feel ? VR_LIVE : VR_DIM, rec_feel ? 1000 : 0, ICON_TIME);
     } else if (l == LAYER_SEQ && eu.on) {               /* ((1.3) EUCLID: HITS STEPS ROT, the lane (DRUM)) */
-        fmt_int(val, eu.hits);
-        draw_column(0, "HITS", val, "", VR_LIVE, eu.steps ? eu.hits * 1000 / eu.steps : 0, ICON_PULSE);
-        fmt_int(val, eu.steps);
-        draw_column(1, "STEPS", val, "", VR_LIVE, eu.steps * 1000 / NSTEP, ICON_STEPS);
-        fmt_int(val, eu.rot);
-        draw_column(2, "ROTATE", val, "", eu.rot ? VR_LIVE : VR_DIM, eu.steps > 1u ? eu.rot * 1000 / (eu.steps - 1u) : 0,
-                    ICON_PHASE);
+        static const char *const EU_LBL[3] = {"HITS", "STEPS", "ROTATE"};
+        static const uint8_t EU_ICO[3] = {ICON_PULSE, ICON_STEPS, ICON_PHASE};
+        uint8_t ev[3] = {eu.hits, eu.steps, eu.rot};
+        uint32_t em[3] = {eu.steps, NSTEP, eu.steps > 1u ? eu.steps - 1u : 0u};
+        for (c = 0; c < 3u; c++) {
+            fmt_int(val, ev[c]);
+            draw_column(c, EU_LBL[c], val, "", c == 2u && !ev[2] ? VR_DIM : VR_LIVE,
+                        em[c] ? (int32_t)(ev[c] * 1000u / em[c]) : 0, EU_ICO[c]);
+        }
         if (drum_track(TSEL))
             draw_column(3, "LANE", drum_lane_name(TSEL, ui.lane), "", VR_LIVE, -1, ICON_DRUM);
         else
@@ -1341,6 +1337,15 @@ static void layer_cards(uint32_t l)
     }
 }
 
+static void (*const LAYER_DRAW[LAYER_N - 1])(void) = {
+    [LAYER_FX - 1u] = layer_fx,
+    [LAYER_GLO - 1u] = layer_glo,
+    [LAYER_SCL - 1u] = layer_scl,
+    [LAYER_EDIT - 1u] = layer_edit,
+    [LAYER_SEQ - 1u] = layer_seq,
+    [LAYER_REC - 1u] = layer_rec,
+    [LAYER_PERF - 1u] = layer_perf,
+};
 static void draw_layer(void)
 {
     uint32_t l = ui.layer % LAYER_N, sig = l * 7919u + ux.gen * 977u, rs;
@@ -1372,20 +1377,7 @@ static void draw_layer(void)
         cv_bg = T_BG;                                  /* ((Skiff) the cells are the tiles, on the ground, as the
                                                         * mockup's: no panel under them) */
         cv_oy = l == LAYER_PERF ? 0 : graph_pad();
-        if (l == LAYER_FX)
-            layer_fx();
-        else if (l == LAYER_GLO)
-            layer_glo();
-        else if (l == LAYER_SCL)
-            layer_scl();
-        else if (l == LAYER_SEQ)
-            layer_seq();
-        else if (l == LAYER_REC)
-            layer_rec();
-        else if (l == LAYER_PERF)
-            layer_perf();
-        else
-            layer_edit();
+        LAYER_DRAW[l ? l - 1u : LAYER_EDIT - 1u]();
         cv_oy = 0;
         cv_blit(0, Y_GRAPH);
     }

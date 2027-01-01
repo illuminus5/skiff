@@ -50,43 +50,54 @@ static uint32_t home_sig(void)
  * HL_C_CELL_H); where all fit at today's size (four tracks) all as before */
 #define HL_C_H 18
 #define HL_C_CELL_H 12
+#define HL_SIX (NTRK > 4)
+static void lane_bg(int32_t x, int32_t y, int32_t w, int32_t h, int sel, uint16_t col, uint16_t lane)
+{
+    if (ux.crypt && !sel)                         /* (Skiff C3) CRYPT: the lanes stone */
+        cr_stone(x, y, w, h, lane);
+    else if (ux.neon && sel) {                    /* (Skiff N3) NEON: the selected lane a neon sign (its colour into
+                                                   * violet), the others asphalt, the lane's paint between them */
+        uint16_t st[2] = {col, ux_mix(col, NE_VIOLET, 70)};
+        ne_hgrad(x, y, w, h, st, 2);
+    } else
+        cv_rect(x, y, w, h, lane);
+    if (ux.quark && sel) {                        /* (Skiff Q3) QUARK: the beam's walls lit */
+        cv_rect(x, y, w, 1, col);
+        cv_rect(x, y + h - 1, w, 1, col);
+    }
+}
 static void graph_tracks(void)
 {
     uint32_t k, i, n;
     int32_t tx = -1, ty = 0;                          /* (Skiff C3) CRYPT: the torch's place (the selected track's playhead) */
     int32_t qx = -1, qy = 0;                          /* (Skiff Q3) QUARK: the collision's (the same) */
-    int six = (int32_t)NTRK * (HL_H + 3) - 3 > (int32_t)graph_h();
-    int32_t y = six ? ((int32_t)graph_h() - (HL_H + ((int32_t)NTRK - 1) * (HL_C_H + 3))) / 2 : 0;
-    cv_rect(0, 0, 240, (int32_t)graph_h(), T_BG);      /* (over the panel: the lanes are its tiles) */
+    int32_t gh = (int32_t)graph_h();
+    int32_t y = HL_SIX ? (gh - (HL_H + ((int32_t)NTRK - 1) * (HL_C_H + 3))) / 2 : 0;
+    uint16_t nroad = ux.neon ? ux_mix(NE_YELLOW, T_BG, 65) : 0;
+    cv_rect(0, 0, 240, gh, T_BG);                     /* (over the panel: the lanes are its tiles) */
     for (k = 0; k < NTRK; k++) {
         const track_t *t = &trk[k];
         const step_t *s = t->step;
         uint32_t first = hl_bar(t, &n), play = t->seq_idx % 16u;
-        int sel = k == song.sel, muted = t->p[P_MUTE] != 0, big = sel || !six;
+        int sel = k == song.sel, muted = t->p[P_MUTE] != 0, big = sel || !HL_SIX;
+        int in_bar = song.playing && t->seq_idx / 16u * 16u == first;
         int32_t h = big ? HL_H : HL_C_H, ch = big ? HL_CELL_H : HL_C_CELL_H, b[4];
         int ib = sel && !ux.quark;                    /* (the selected lane a band, INK on it; (Skiff Q3) QUARK: a beam,
                                                        * its colour faint, the colours as on the others) */
         uint16_t col = muted ? T_DIM : T_TRK(k), lane = sel ? (ux.quark ? ux_mix(col, T_BG, 80) : col) : ux.quark ? T_BG : T_SURF;
         uint16_t ink = ib ? T_INK : T_TEXT, on = ib ? T_INK : col, off = ib ? ux_mix(col, T_INK, 55) : T_LINE;
+        uint16_t qpast = ux.quark ? ux_mix(col, T_BG, 45) : 0, qhi = ux.quark ? ux_mix(col, T_TEXT, 60) : 0;
+        uint16_t qtie = ux.quark ? ux_mix(col, T_BG, 40) : 0;
+        uint16_t nglow = ux.neon && !sel ? ux_mix(on, lane, 65) : 0, ntop = ux.neon && !sel ? ux_mix(on, T_TEXT, 60) : 0;
         char name[20], d[2] = {(char)('1' + k), 0};
-        if (ux.crypt && !sel)                         /* (Skiff C3) CRYPT: the lanes stone */
-            cr_stone(3, y, 234, h, lane);
-        else if (ux.neon && sel) {                    /* (Skiff N3) NEON: the selected lane a neon sign (its colour into
-                                                       * violet), the others asphalt, the lane's paint between them */
-            uint16_t st[2] = {col, ux_mix(col, NE_VIOLET, 70)};
-            ne_hgrad(3, y, 234, h, st, 2);
-        } else
-            cv_rect(3, y, 234, h, lane);
-        if (ux.quark && sel) {                        /* (Skiff Q3) QUARK: the beam's walls lit; the others two rails */
-            cv_rect(3, y, 234, 1, col);
-            cv_rect(3, y + h - 1, 234, 1, col);
-        } else if (ux.quark) {
+        lane_bg(3, y, 234, h, sel, col, lane);
+        if (ux.quark && !sel) {                       /* (Skiff Q3) QUARK: the other tracks' two rails */
             cv_rect(HL_STEP_X - 2, y + h / 2 - 3, 236 - HL_STEP_X + 2, 1, T_LINE);
             cv_rect(HL_STEP_X - 2, y + h / 2 + 3, 236 - HL_STEP_X + 2, 1, T_LINE);
         }
         if (ux.neon && k + 1u < NTRK)
             for (i = 6; i < 234u; i += 10u)
-                cv_rect((int32_t)i, y + h + 1, 5, 1, ux_mix(NE_YELLOW, T_BG, 65));
+                cv_rect((int32_t)i, y + h + 1, 5, 1, nroad);
         text_ink(big ? &AF_V : &AF_M, d, b);             /* the number itself: the colour on SURF, INK on the band */
         GFX_HOOK_ALIGN(0, y, 0, y + h, AL_V, "home lane number on its middle");
         cv_text_on(HL_NUM_X - b[0], y + (big ? CAP_IN(V, HL_H) : CAP_IN(M, HL_C_H)), big ? &AF_V : &AF_M, d,
@@ -106,51 +117,51 @@ static void graph_tracks(void)
         }
         for (i = 0; i < n; i++) {                     /* (past the track's length: nothing) */
             const step_t *st = &s[first + i];
+            int on_s = step_on(st) || st->hit, tie_s = on_s ? 0 : step_tie(st);
             int32_t x = hl_cell_x(i), cy = y + (h - ch) / 2;
             if (ux.quark) {                           /* (Skiff Q3) QUARK: a note a bunch of particles in the pipe (played
                                                        * this bar: spent, a ring), a tie its trail, nothing a dot */
                 int32_t bx = x + HL_CELL_W / 2, by = y + h / 2;
-                int past = song.playing && t->seq_idx / 16u * 16u == first && i < play;
-                if (step_on(st) || st->hit) {
-                    if (past)
-                        qk_ellipse(bx, by, 2, 2, 0, ux_mix(col, T_BG, 45), 8);
+                if (on_s) {
+                    if (in_bar && i < play)
+                        qk_ellipse(bx, by, 2, 2, 0, qpast, 8);
                     else {
                         qk_disc(bx, by, big ? 3 : 2, col);
-                        cv_rect(bx - 1, by - 1, 1, 1, ux_mix(col, T_TEXT, 60));
+                        cv_pset(bx - 1, by - 1, qhi);
                     }
-                } else if (step_tie(st))
-                    cv_rect(x - 1, by, HL_CELL_W + 2, 1, ux_mix(col, T_BG, 40));
+                } else if (tie_s)
+                    cv_rect(x - 1, by, HL_CELL_W + 2, 1, qtie);
                 else
-                    cv_rect(bx, by, 1, 1, T_DIM);
+                    cv_pset(bx, by, T_DIM);
             } else if (ux.crypt) {                    /* (Skiff) CRYPT: the steps in ASCII, # a note, - a tie, . nothing */
                 int32_t base = cy + ch / 2 + 4;       /* (S's capitals centred on the cell) */
-                if (step_on(st) || st->hit)
+                if (on_s)
                     cr_ch(x, base, &AF_S, '#', on);
-                else if (step_tie(st))
+                else if (tie_s)
                     cr_ch(x + 1, base, &AF_S, '-', on);
                 else
                     cr_ch(x + 2, base, &AF_S, '.', sel ? off : T_DIM);
-            } else if (ux.neon && !sel && (step_on(st) || st->hit)) {   /* (Skiff N3) NEON: a lit */
-                cv_rect(x - 1, cy - 1, HL_CELL_W + 2, ch + 2, ux_mix(on, lane, 65));      /* tube: its glow, its hot top */
+            } else if (ux.neon && !sel && on_s) {     /* (Skiff N3) NEON: a lit */
+                cv_rect(x - 1, cy - 1, HL_CELL_W + 2, ch + 2, nglow);      /* tube: its glow, its hot top */
                 cv_rect(x, cy, HL_CELL_W, ch, on);
-                cv_rect(x + 1, cy + 1, HL_CELL_W - 2, 1, ux_mix(on, T_TEXT, 60));
-            } else if (ux.neon && !sel && !step_tie(st)) {
+                cv_rect(x + 1, cy + 1, HL_CELL_W - 2, 1, ntop);
+            } else if (ux.neon && !sel && !tie_s) {
                 cv_rect(x + HL_CELL_W / 2 - 1, cy + ch / 2, 2, 1, off);   /* (nothing: a dim dash) */
-            } else if (step_on(st) || st->hit) {
+            } else if (on_s) {
                 cv_rect(x, cy, HL_CELL_W, ch, on);
             } else {
                 cv_rect(x, cy, HL_CELL_W, ch, off);
-                if (step_tie(st))               /* a tie: the note held on, half the cell */
+                if (tie_s)                            /* a tie: the note held on, half the cell */
                     cv_rect(x, cy + ch / 4, HL_CELL_W, ch / 2, on);
             }
-            if (song.playing && i == play && t->seq_idx / 16u * 16u == first) {   /* the step playing: a line before it */
+            if (in_bar && i == play) {                /* the step playing: a line before it */
                 if (ux.neon)                          /* ((Skiff N3) NEON: a laser, its glow) */
                     cv_rect(x - 3, y + 2, 3, h - 4, ux_mix(T_ACCENT, lane, 60));
                 if (ux.quark) {                       /* ((Skiff Q3) QUARK: the beam line, dotted gold; on the selected
                                                        * lane a collision) */
                     int32_t yy;
                     for (yy = y; yy < y + h; yy += 2)
-                        cv_rect(x - 2, yy, 1, 1, T_ACCENT);
+                        cv_pset(x - 2, yy, T_ACCENT);
                     if (sel && !ui_ph_line) {     /* ((Skiff #27) MENU > PLAYHEAD LINE: no collision) */
                         qx = x - 2;
                         qy = y + h / 2;

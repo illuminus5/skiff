@@ -35,7 +35,6 @@ typedef struct {                                         /* a hit */
     uint32_t ph, ph2, inc;                               /* the phases; the last block's end increment */
     int32_t ea, en, ep;                                  /* amplitude, noise (Q30), pitch (Q15) envelopes */
     int32_t ic1, ic2, rng;                               /* the noise filter's state, the noise */
-    int32_t mo;                                          /* WARP: the modulator's last output (its feedback) */
     uint32_t ph3;                                        /* (JIANT 0.4) the SINE pitch modulation's phase */
     int32_t lp;                                          /* (JIANT 0.5) the output's one-pole low-pass state */
     uint8_t live, trig, choke;
@@ -50,6 +49,55 @@ static void dx_choke(dx_voice_t *v) { if (v->live) v->choke = 1; }
 /* a decay value (0..127) -> its tau in us: 3 ms x 2^(9 d / 127) */
 static uint32_t dx_tau(uint32_t d) { return ((dv_exp2(d * 9u * 4096u / 127u) >> 8) * 3000u) >> 8; }
 
+/* exact truncating divide by n (fast-paths n == CTL == 32) */
+static inline int32_t dx_divn(int32_t x, uint32_t n)
+{
+    return n == CTL ? (x + ((x >> 31) & (CTL - 1))) >> CTL_LOG2 : x / (int32_t)n;
+}
+
+static __attribute__((noinline)) void dx_osc(dx_voice_t *v, uint32_t mode, int32_t color, int32_t warp, int32_t fm,
+                                             int32_t inc, int32_t dinc, int32_t ga, int32_t dga, int32_t *y, uint32_t n)
+{
+    static const uint16_t FM_RATIO[8] = {128, 256, 384, 512, 768, 1024, 1280, 1792};   /* Q8 of the carrier */
+    uint32_t i, wave = mode & 3u, ph = v->ph;
+    int32_t fold = clamp(warp, 0, 127);
+    fm = clamp(fm, 0, 127);
+    if (fm || wave != DXW_SINE) {                        /* FM: patch ratio or harmonic FM */
+        uint32_t ph2 = v->ph2, ratio = fm ? FM_RATIO[(uint32_t)fm >> 4] : DX_RATIO[wave];
+        int32_t idx = color * 3 + (fm ? ((fm & 15) + 3) * 12 : 0);
+        for (i = 0; i < n; i++, inc += dinc, ga += dga) {
+            y[i] = mulq15(sine_i(ph + (uint32_t)(sine_i(ph2) * idx) * 512u), ga >> 8);
+            ph += (uint32_t)inc << 4;
+            ph2 += ((uint32_t)inc >> 8) * ratio;
+        }
+        v->ph2 = ph2;
+    } else if (color) {                                  /* drive x1 .. x2.5 into the soft clip */
+        int32_t g = 4096 + color * 48;
+        for (i = 0; i < n; i++, inc += dinc, ga += dga) {
+            y[i] = mulq15(softclip((sine_i(ph) * g) >> 12), ga >> 8);
+            ph += (uint32_t)inc << 4;
+        }
+    } else {
+        for (i = 0; i < n; i++, inc += dinc, ga += dga) {
+            y[i] = mulq15(sine_i(ph), ga >> 8);
+            ph += (uint32_t)inc << 4;
+        }
+    }
+    v->ph = ph;
+    if (mode & DX_DRIVE)                                 /* (JIANT 0.4) DRIVE: x3 into the soft clip, the level near */
+        for (i = 0; i < n; i++)
+            y[i] = (softclip(y[i] * 3) * 22000) >> 15;
+    if (fold) {                                          /* (JIANT 0.5) FOLD: after the envelope, so it follows it */
+        int32_t g = 16 + (fold * 5 >> 3);                /* (JIANT 0.5: x1 .. x5.9, Q4; was x16.9: aliased hiss) */
+        for (i = 0; i < n; i++) {
+            int32_t fv = clamp((y[i] * g) >> 4, -5 * 16384, 5 * 16384);
+            fv = fv > 16384 ? 32768 - fv : fv < -16384 ? -32768 - fv : fv;
+            fv = fv > 16384 ? 32768 - fv : fv < -16384 ? -32768 - fv : fv;
+            y[i] = (fv * 3) >> 1;
+        }
+    }
+}
+
 /* one block of lane L's hit v into y (n <= CTL): Q15, peaks near full scale. morph 0..127; tune16 1/16 semitones;
  * dofs / cofs / nofs move DECAY / COLOR / NOISE (-64..63). warp (DRUM's FOLD since JIANT 0.5, was WARP, 0..127): the
  * oscillator through a wavefolder after its envelope, x1 .. x9 into three folds at +-T: the hit's loud start folds
@@ -61,9 +109,8 @@ static __attribute__((noinline)) void dx_run(const dx_lane_t *L, dx_voice_t *v, 
                                              int32_t dofs, int32_t cofs, int32_t nofs, int32_t warp, int32_t fm, int32_t *y,
                                              uint32_t n)
 {
-    static const uint16_t FM_RATIO[8] = {128, 256, 384, 512, 768, 1024, 1280, 1792};   /* Q8 of the carrier */
-    int32_t q[DXP_N], p16, depth, ea1, en1, ep1, og, ng, ga, dga, gn, dgn, kd, inc, dinc;
-    uint32_t i, k, wave = L->mode & 3u, flt = (L->mode >> 2) & 3u, ta, tn, tp, kb, inc1;
+    int32_t q[DXP_N], p16, depth, ea1, en1, ep1, og, ng, gn, dgn, kd;
+    uint32_t i, k, flt = (L->mode >> 2) & 3u, ta, tn, tp, kb, inc1;
     tsvf_t c;
     if (!v->live && !v->trig) {
         for (i = 0; i < n; i++)
@@ -71,8 +118,10 @@ static __attribute__((noinline)) void dx_run(const dx_lane_t *L, dx_voice_t *v, 
         return;
     }
     morph = clamp(morph, 0, 127);
-    for (k = 0; k < DXP_N; k++)
-        q[k] = L->a[k] + ((L->b[k] - L->a[k]) * morph) / 127;
+    for (k = 0; k < DXP_N; k++) {
+        int32_t d = (L->b[k] - L->a[k]) * morph, s = d >> 31, t = (((d ^ s) - s) * 8257) >> 20;
+        q[k] = L->a[k] + ((t ^ s) - s);
+    }
     q[DXP_DECAY] = clamp(q[DXP_DECAY] + dofs, 0, 127);
     q[DXP_COLOR] = clamp(q[DXP_COLOR] + cofs, 0, 127);
     q[DXP_NOISE] = clamp(q[DXP_NOISE] + nofs, 0, 127);
@@ -113,64 +162,14 @@ static __attribute__((noinline)) void dx_run(const dx_lane_t *L, dx_voice_t *v, 
     ng = q[DXP_NOISE] * 258;
     og = ((32767 - ng) * 11) >> 4;                       /* (x 11 / 16: about the DRUM kits' level) */
     ng = (ng * 11) >> 4;
-    ga = mulq15(og, v->ea >> 15) << 8;                   /* the oscillator's gain, Q23, stepped */
-    dga = ((mulq15(og, ea1 >> 15) << 8) - ga) / (int32_t)n;
-    gn = mulq15(ng, v->en >> 15) << 8;                   /* the noise's */
-    dgn = ((mulq15(ng, en1 >> 15) << 8) - gn) / (int32_t)n;
-    inc = (int32_t)(v->inc >> 4);                        /* (>> 4: the step fits) */
-    dinc = ((int32_t)(inc1 >> 4) - inc) / (int32_t)n;
+    gn = mulq15(ng, v->en >> 15) << 8;                   /* the noise's gain, Q23, stepped */
+    dgn = dx_divn((mulq15(ng, en1 >> 15) << 8) - gn, n);
     if (og) {                                            /* the oscillator */
-        uint32_t ph = v->ph;
-        int32_t fold = clamp(warp, 0, 127);
-        fm = clamp(fm, 0, 127);
-        warp = fm ? 0x100 : 0;                           /* (FM: the FM loop below; the flag stripped there) */
-        if (wave == DXW_SINE && q[DXP_COLOR] && !warp) {   /* drive x1 .. x2.5 into the soft clip */
-            int32_t g = 4096 + q[DXP_COLOR] * 48;
-            for (i = 0; i < n; i++, inc += dinc, ga += dga) {
-                y[i] = mulq15(softclip((sine_i(ph) * g) >> 12), ga >> 8);
-                ph += (uint32_t)inc << 4;
-            }
-        } else if (wave == DXW_SINE && !warp) {
-            for (i = 0; i < n; i++, inc += dinc, ga += dga) {
-                y[i] = mulq15(sine_i(ph), ga >> 8);
-                ph += (uint32_t)inc << 4;
-            }
-        } else if (!warp) {                              /* FM: up to ~1.5 cycles of phase */
-            uint32_t ph2 = v->ph2, ratio = DX_RATIO[wave];
-            int32_t idx = q[DXP_COLOR] * 3;
-            for (i = 0; i < n; i++, inc += dinc, ga += dga) {
-                y[i] = mulq15(sine_i(ph + (uint32_t)(sine_i(ph2) * idx) * 512u), ga >> 8);
-                ph += (uint32_t)inc << 4;
-                ph2 += ((uint32_t)inc >> 8) * ratio;
-            }
-            v->ph2 = ph2;
-        } else {                                         /* FM: harmonic, every wave */
-            uint32_t w = 0u;
-            uint32_t ph2 = v->ph2, ratio = (fm ? FM_RATIO[(uint32_t)fm >> 4] : DX_RATIO[wave]) + w * 70u, fb = w << 10;
-            int32_t idx = q[DXP_COLOR] * 3 + (int32_t)w * 3 + (fm ? (((fm & 15) + 3) * 12) : 0), mo = v->mo;   /* (JIANT
-                                                          * 0.5: the band's index halved and more, no glassy edge) */
-            for (i = 0; i < n; i++, inc += dinc, ga += dga) {
-                mo = sine_i(ph2 + (uint32_t)mo * fb);    /* (up to a turn of feedback; uint32: wraps as a phase) */
-                y[i] = mulq15(sine_i(ph + (uint32_t)(mo * idx) * 512u), ga >> 8);
-                ph += (uint32_t)inc << 4;
-                ph2 += ((uint32_t)inc >> 8) * ratio;
-            }
-            v->ph2 = ph2;
-            v->mo = mo;
-        }
-        v->ph = ph;
-        if (L->mode & DX_DRIVE)                         /* (JIANT 0.4) DRIVE: x3 into the soft clip, the level near */
-            for (i = 0; i < n; i++)
-                y[i] = (softclip(y[i] * 3) * 22000) >> 15;
-        if (fold) {                                      /* (JIANT 0.5) FOLD: after the envelope, so it follows it */
-            int32_t g = 16 + (fold * 5 >> 3);            /* (JIANT 0.5: x1 .. x5.9, Q4; was x16.9: aliased hiss) */
-            for (i = 0; i < n; i++) {
-                int32_t v = clamp((y[i] * g) >> 4, -5 * 16384, 5 * 16384), a;
-                for (a = 0; a < 3; a++)
-                    v = v > 16384 ? 32768 - v : v < -16384 ? -32768 - v : v;
-                y[i] = (v * 3) >> 1;
-            }
-        }
+        int32_t ga = mulq15(og, v->ea >> 15) << 8;       /* the oscillator's gain, Q23, stepped */
+        int32_t dga = dx_divn((mulq15(og, ea1 >> 15) << 8) - ga, n);
+        int32_t inc = (int32_t)(v->inc >> 4);            /* (>> 4: the step fits) */
+        int32_t dinc = dx_divn((int32_t)(inc1 >> 4) - inc, n);
+        dx_osc(v, L->mode, q[DXP_COLOR], warp, fm, inc, dinc, ga, dga, y, n);
     } else {
         for (i = 0; i < n; i++)
             y[i] = 0;
@@ -187,7 +186,7 @@ static __attribute__((noinline)) void dx_run(const dx_lane_t *L, dx_voice_t *v, 
             v2 = ic2 + ((c.a2 * ic1 + c.a3 * v3) >> 13);                                                           \
             ic1 = clamp(2 * v1 - ic1, -150000, 150000);                                                            \
             ic2 = clamp(2 * v2 - ic2, -150000, 150000);                                                            \
-            y[i] += mulq15(clamp((OUT) << 1, -32767, 32767), gn >> 8);                                            \
+            y[i] += mulq15(clamp((OUT) * 2, -32767, 32767), gn >> 8);                                            \
         }
         if (flt == DXF_LP)
             DX_NOISE(v2)
@@ -231,7 +230,6 @@ static __attribute__((noinline)) void dx_run(const dx_lane_t *L, dx_voice_t *v, 
     {DX_MODE(DXW_BELL, DXF_HP, 1), {63, 10, 14, 16, 46}, {70, 24, 20, 30, 60}},     /* RIM */                       \
     {DX_MODE(DXW_METAL, DXF_BP, 0), {69, 0, 72, 0, 40}, {74, 0, 84, 12, 56}},        /* BELL */                     \
 }
-static const dx_lane_t DX_KIT_DEF[8] = DX_KIT_INIT;
 static dx_lane_t dx_kit[8] = DX_KIT_INIT;
 /* a stored kit as the voice takes it: values 0..127, the mode's fields in range (wave 0..3, filter 0..2, snap) */
 static int dx_kit_ok(const dx_lane_t *k)

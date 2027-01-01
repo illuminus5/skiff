@@ -155,7 +155,12 @@ static uint32_t ota_unpack7(const uint8_t *in, uint32_t n, uint8_t *out, uint32_
 }
 
 static uint8_t ota_msg[8 + 32], ota_wire[2 + 48];
+#if defined(ST_BUF_SHARED) && !defined(FELUCCA_LOADER)
+_Static_assert(2048u + OTA_FRAME_MAX <= ST_PAYLOAD_MAX, "st_buf holds ota_stage and ota_dec");
+#define ota_dec (st_buf + 2048u)                 /* decoded host message (disjoint from ota_stage's 0..2047) */
+#else
 static uint8_t ota_dec[OTA_FRAME_MAX];           /* decoded host message */
+#endif
 
 static int ota_send_msg(uint32_t cmd, const uint8_t *body, uint32_t n)   /* n <= 32 */
 {
@@ -194,9 +199,12 @@ static uint32_t ota_take(void)
     uint32_t n, d, s = 0, i;
     if (!ota_frame_get(&p, &n))
         return 0;
-    d = ota_unpack7(p, n, ota_dec, sizeof ota_dec);
+#if defined(ST_BUF_SHARED) && !defined(FELUCCA_LOADER)
+    st_buf_inval();
+#endif
+    d = ota_unpack7(p, n, ota_dec, OTA_FRAME_MAX);
     ota_frame_done();
-    if (d < 7u || d > sizeof ota_dec || ota_dec[0] != 0 || ota_dec[1] != 0x59 || ota_rd24(ota_dec + 3) + 7u != d)
+    if (d < 7u || d > OTA_FRAME_MAX || ota_dec[0] != 0 || ota_dec[1] != 0x59 || ota_rd24(ota_dec + 3) + 7u != d)
         return 0;
     for (i = 6; i + 1u < d; i++)
         s += ota_dec[i];
@@ -353,38 +361,43 @@ static int ota_usr_get(uint32_t at, uint8_t *p)
  * is written again). -16 on any failure: the app stays on Skiff (it reads the pool's sectors without its commit records
  * as empty), so a bad image never reaches V15 */
 #define OTA_USR_NS ((OTA_USR_HI - OTA_USR_LO) / 0x1000u)
+static int ota_usr_pass(uint32_t s, uint8_t *b, uint8_t *mine, int write, uint32_t *crc, uint32_t *got)
+{
+    uint32_t i, d = 0, g = 0;
+    if (write && ota_erase(s))
+        return -16;
+    for (i = 0; i < 0x1000u; i += 512u) {
+        uint32_t at = s - OTA_USR_LO + i;
+        if (ota_usr_get(at, b) || (write && ota_prog(s + i, b, 512)) || ota_fread(s + i, mine, 512))
+            return -16;
+        if (!write && at < ota_usr_len)
+            *crc = ota_crc16(b, ota_usr_len - at > 512u ? 512u : ota_usr_len - at, *crc);
+        g = ota_crc16(b, 512, g);
+        d |= !ota_memeq(b, mine, 512);
+    }
+    *got = g;
+    return (int)d;
+}
 static int ota_usr_restore(uint8_t *b, uint8_t *mine)
 {
-    uint32_t s, n, i, at, crc = 0, got, d, dirty = 0, tries;
+    uint32_t s, n, crc = 0, got, d, dirty = 0, tries;
     uint16_t want[OTA_USR_NS];
+    int r;
     if (ota_usr_len > OTA_USR_HI - OTA_USR_LO || (ota_usr_off & 31u))
         return -16;
     for (s = OTA_USR_LO, n = 0; n < OTA_USR_NS; s += 0x1000u, n++) {
-        for (i = 0, got = 0, d = 0; i < 0x1000u; i += 512u) {
-            at = s - OTA_USR_LO + i;
-            if (ota_usr_get(at, b) || ota_fread(s + i, mine, 512))
-                return -16;
-            if (at < ota_usr_len)
-                crc = ota_crc16(b, ota_usr_len - at > 512u ? 512u : ota_usr_len - at, crc);
-            got = ota_crc16(b, 512, got);
-            d |= !ota_memeq(b, mine, 512);
-        }
+        if ((r = ota_usr_pass(s, b, mine, 0, &crc, &got)) < 0)
+            return -16;
         want[n] = (uint16_t)got;
-        dirty |= d << n;
+        dirty |= (uint32_t)r << n;
     }
     if (crc != ota_usr_crc)
         return -16;                                 /* (nothing written yet) */
     for (s = OTA_USR_LO, n = 0; n < OTA_USR_NS; s += 0x1000u, n++) {
         for (tries = 0, d = (dirty >> n) & 1u; d && tries < 2u; tries++) {
-            if (ota_erase(s))
+            if ((r = ota_usr_pass(s, b, mine, 1, 0, &got)) < 0)
                 return -16;
-            for (i = 0, got = 0, d = 0; i < 0x1000u; i += 512u) {
-                if (ota_usr_get(s - OTA_USR_LO + i, b) || ota_prog(s + i, b, 512) || ota_fread(s + i, mine, 512))
-                    return -16;
-                got = ota_crc16(b, 512, got);
-                d |= !ota_memeq(b, mine, 512);
-            }
-            d |= got != want[n];
+            d = (uint32_t)r | (got != want[n]);
         }
         if (d)
             return -16;
@@ -426,7 +439,12 @@ static int ota_ldr_read(uint32_t pkg_off, uint32_t off, uint8_t *dst, uint32_t n
 #define OTA_STAGED_RC(rc) (((rc) <= -8 && (rc) >= -13) || (rc) == -16)
 static int ota_stage(void)                       /* steps 1..6; 0 = host said success */
 {
+#if defined(ST_BUF_SHARED) && !defined(FELUCCA_LOADER)
+    uint8_t *hdr = st_buf, *b = st_buf + 0x400u, *mine = st_buf + 0x600u;
+    st_buf_inval();
+#else
     static uint8_t hdr[0x400], b[512], mine[512];
+#endif
     uint32_t i, n, ota_off, ota_len, fl_off, fl_len, c, len, own, official;
     int rc;
 #if OTA_OWN_LDR

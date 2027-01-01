@@ -29,8 +29,8 @@ SIZE_FILES = ["ui.c", "favorites.c", "menu_items.c", "icons.c", "ui_graph.c", "u
               "ui_blocks.c", "ui_pgraph.c", "ui_crypt.c", "ui_neon.c", "ui_quark.c", "ui_fm6.c", "ui_dx.c", "ui_home.c",
               "ui_take.c", "ui_tools.c", "bank.c", "take.c", "editor_project.c", "editor_song.c",
               # (#92) control code, not sound: MIDI LEARN, the launches' main-loop side, THROW, the chord follow, main()
-              "midi_learn.c", "launch.c", "throw.c", "follow.c", "felucca.c"]
-ISR_ROOTS = ("fm1_alnk0_irq", "fm1_timer5_irq")      # hal/fm1_isr.S: the audio ISR, the key / LED scan (+ USB poll)
+              "midi_learn.c", "launch.c", "throw.c", "follow.c", "felucca.c", "cast.c", "master.c", "smk_ui.c"]
+ISR_ROOTS = ("fm1_alnk0_irq", "fm1_timer5_irq", "fm1_c1_main")      # hal/fm1_isr.S: the audio ISR, the key / LED scan (+ USB poll)
 DEF = re.compile(r"^(?:static|void|int|uint\w*|int\w*|const)\b[^;=(]*?\b([A-Za-z_]\w*)\s*\(", re.M)
 IR_DEF = re.compile(r"^(define [^\n]*?@\"?([\w.]+)\"?\([^\n]*\)(?: unnamed_addr| local_unnamed_addr)?)( #\d+[^\n]*\{)$",
                     re.M)
@@ -40,6 +40,7 @@ def definitions(text):
     """names of the functions text defines (a signature at column 0 whose ')' is followed by '{')"""
     names = []
     text = re.sub(r"/\*.*?\*/|//[^\n]*", " ", text, flags=re.S)        # comments (none hold code)
+    text = re.sub(r"__attribute__\s*\(\((?:[^()]|\([^()]*\))*\)\)\s*", "", text)
     for m in DEF.finditer(text):
         i, depth = m.end() - 1, 0
         while i < len(text):
@@ -47,7 +48,7 @@ def definitions(text):
             i += 1
             if depth == 0:
                 break
-        rest = re.sub(r"^(__attribute__\s*\(\(.*?\)\)\s*)+", "", text[i:i + 200].lstrip())
+        rest = text[i:i + 200].lstrip()
         if rest.startswith("{"):
             names.append(m.group(1))
     return names
@@ -69,6 +70,9 @@ def isr_reach(ir):
     name (a pointer taken there counts as called), from the unoptimised IR (before inlining: a superset)"""
     body = {m.group(1): m.group(2) for m in IR_BODY.finditer(ir)}
     seen, todo = set(), [r for r in ISR_ROOTS if r in body]
+    # Engine render and note callbacks are invoked indirectly through static descriptors.
+    for descriptor in re.findall(r"^@\w+ = [^\n]*constant %struct\.engine_t .*", ir, re.M):
+        todo.extend(f for f in IR_REF.findall(descriptor) if f in body)
     while todo:
         f = todo.pop()
         if f in seen:
@@ -86,14 +90,18 @@ def isr_reach(ir):
 # helper of a giant kept inline when that is smaller (one by one, then greedily a giant at a time; not ui_input's,
 # whose frame would grow 856 B on the deepest path), and three helpers of other functions that are smaller out of
 # line (OUT_OF_LINE)
+# Skiff: keep step_edit's large edit frames separate. Rechecked after shrinking the edit scratch:
+# forcing all of fm1_main's helpers out of line adds flash, so only split the boot and OTA paths.
 GIANTS = ("draw_graph", "ui_input", "ed_handle", "ui_draw_page", "fm_draw", "edit_param",
-          "draw_layer", "layer_keys", "draw_menu", "take_commit", "draw_foot", "graph_tracks")
+          "draw_layer", "layer_keys", "draw_menu", "take_commit", "draw_foot", "graph_tracks",
+          "draw_head", "step_edit", "graph_roll", "ui_leds")
 KEEP_INLINE = ("midi_pc_poll", "unit_g_poll", "graph_follow", "scr_input", "rec_clear_poll",
                "graph_events", "graph_slots", "graph_user", "graph_global", "graph_flt",
                "fm_algo", "fm_scroll", "fm_pitch", "fm_sim", "fm_keys",
                "up_parse", "ed_smp_erase", "autosave_hold", "ed_project_handle", "ed_motion_reply", "ed_menu_handle",
                "project_save", "song_knob", "feel_turn", "tracks_edit", "menu_head", "mt_follow", "layer_perf", "mute_keys")
-OUT_OF_LINE = ("draw_column_tall", "ed_bk_capture", "ev_oct")
+OUT_OF_LINE = ("draw_column_tall", "ed_bk_capture", "ev_oct", "fm1_main",
+               "persist_boot", "bank_boot", "ota_session", "ota_stage", "ota_commit", "draw_splash", "fm1_clk320_go")
 IR_CALL = re.compile(r"\bcall [^@\n]*@\"?([\w.]+)\"?\(")
 
 

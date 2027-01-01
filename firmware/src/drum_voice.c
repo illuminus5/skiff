@@ -80,11 +80,15 @@ enum {
 #define DV_KITOF(t) ((uint32_t)(t) >> 4)
 #define DV_KTYPE(kit, lane) ((uint8_t)(((kit) << 4) | (lane)))
 
-typedef struct {
-    uint8_t type;                                        /* DVT_*, or a model kit's (DV_KTYPE) */
-    uint8_t decay, tone, extra, level, accent;           /* 0..127 */
-    int16_t tune;                                        /* 1/16 semitone from the designed pitch */
+typedef union {
+    struct {
+        uint8_t type;                                    /* DVT_*, or a model kit's (DV_KTYPE) */
+        uint8_t decay, tone, extra, level, accent;       /* 0..127 */
+        int16_t tune;                                    /* 1/16 semitone from the designed pitch */
+    };
+    uint32_t words[2];                                   /* aligned cache key in drum_render */
 } dv_param_t;
+_Static_assert(sizeof(dv_param_t) == 8, "DRUM compares all parameters in two words");
 
 typedef struct {                                         /* coefficients (dv_setup); meaning per type, see the run */
     uint32_t inc[3];                                     /* phase increments, cycles Q32 */
@@ -139,7 +143,8 @@ static const struct {
     {1078, 886, 1270, 3000, 53, {64, 64, 64}, 7583},     /* CYM    metal 400 Hz, ring tau 0.3..3 s */
 };
 #define DV_SEED 0x5EED1234
-#define DV_P16(hz_p16) pitch_inc(clamp((hz_p16), 0, 2047))
+static __attribute__((noinline)) uint32_t dv_p16(int32_t p16) { return pitch_inc(clamp(p16, 0, 2047)); }
+#define DV_P16(hz_p16) dv_p16(hz_p16)
 /* the metal source's ratios (Q12). Hats: the six-square cluster of the classic analog hats (205.3, 304.4,
  * 369.6, 522.7, 540, 800 Hz over 205.3); the cymbal: inharmonic, picked by ear */
 static const uint16_t DV_METAL_R[7][6] = {
@@ -184,164 +189,103 @@ typedef struct {
     uint8_t run, oct16;
     int16_t p16;
     uint16_t tau0, gain;
-    int16_t v[13];
+    uint16_t voff;
 } dv_kit_t;
 /* the accent per kit: + (x / 16384) per accent step (75: +4 dB at full, as Felucca's own) */
 static const uint8_t DV_KIT_ACC[DV_NKIT] = {120, 45, 100, 40, 40, 80, 60, 70};
-static const dv_kit_t DV_KIT[DV_NKIT][DV_NLANE] = {
+/* kits 5..7 (DEEP, TIGHT, PERC): each lane refers to one of base kits 0..4 (DEEP lane 0 has p16 - 32) */
+static const uint8_t DV_KIT_MIX[3][DV_NLANE] = {
+    {4, 0, 4, 0, 0, 4, 0, 1},                            /* DEEP: 77 80 77 80 80 77 80 10 (kick -32) */
+    {3, 2, 0, 3, 3, 3, 2, 0},                            /* TIGHT: 55 66 80 55 55 55 66 80 */
+    {1, 4, 4, 2, 2, 2, 4, 2},                            /* PERC: 10 77 77 66 66 66 77 66 */
+};
+/* flat packed v[] slices for base kits 0..4 (identical HATC/HATO slices shared; SNARE v[12]=1828 hardcoded) */
+static const int16_t DV_KIT_V[] = {
+    26, 150, 0, 300, 0, 0, 0, 4096, 12, 241, 0, 100, 53, 32767,
+    11000, 1678, 6827, 30, 0, 28000, 0, 4096, 1678, 0, 2000, 30000, 35, 441,
+    3, 1874, 5120, 2020, 2042, 7209, 32767, 0, 3, 0, 1874, 5120, 1934, 2042,
+    1147, 32767, 0, 3, 0, 8, 100, 1302, 1200, 0, 360, 12000, 30000, 32000,
+    109, 129, 3413, 30000, 45, 0, 103, 180, 0, 0, 0, 1233, 2600, 4096,
+    0, 0, 115, 160, 77, 0, 9000, 1828, 8192, 30, 0, 32767, 0, 9102,
+    1715, 8000, 17000, 30000, 100, 1235, 3, 1900, 3277, 1444, 2042, 0, 19661, 0,
+    3, 2, 80, 30, 1444, 1500, 0, 254, 22000, 9000, 8192, 1766, 3413, 1729,
+    3413, 16384, 20000, 60, 19661, 0, 2, 0, 100, 0, 0, 0, 0, 0,
+    4096, 40, 107, 0, 100, 120, 6000, 1200, 1907, 8192, 30, 16000, 32767, 32767,
+    6827, 1870, 0, 6000, 30000, 50, 400, 3, 1907, 1024, 1870, 2042, 0, 0,
+    7000, 3, 6, 0, 50, 1523, 0, 1500, 304, 26000, 1000, 4096, -84, 30000,
+    7500, 4096, 163, 120, 0, 1600, 0, 1444, 1500, 6000, 0, 0, 26, 180,
+    64, 0, 9000, 1809, 4096, 100, 32767, 32000, 0, 5120, 1870, 0, 6000, 30000,
+    50, 360, 3, 1996, 5120, 1940, 2042, 4000, 11469, 18022, 3, 3, 21, 600,
+    1523, 9000, 0, 435, 22000, 22000, 24576, 1701, 4096, 1550, 4096, 22000, 20000, 30,
+    19661, 8192, 4, 26, 450, 0, 1500, 520, 1478, 1800, 4096, 30, 0, 0,
+    100, 37, 0, 20000, 1585, 10240, 25, 32767, 14000, 0, 6302, 1585, 1500, 8000,
+    30000, 52, 322, 6, 1828, 8192, 1596, 2042, 0, 29491, 0, 3, 5, 20,
+    180, 1523, 2500, 0, 84, 28000, 10000, 6348, 1969, 5120, 1748, 5120, 24000, 16000,
+    34, 24576, 6554, 5,
+};
+static const dv_kit_t DV_KIT[5][DV_NLANE] = {
     {   /* 80 */
-        /* deep sine, a small drop, long decay */
-        {DVT_PUNCH, 64, 499, 198, 3124, {26, 150, 0, 300, 0, 0, 0, 4096, 12, 0, 0, 0, 0}},
-        /* shells 173 / 336 Hz, noise 2.7 .. 7 kHz, tau 30 ms */
-        {DVT_SNARE, 40, 845, 125, 5690, {241, 0, 100, 53, 32767, 11000, 1678, 6827, 30, 0, 28000, 0, 1828}},
-        /* band 1 kHz, 3 teeth 10 ms, tail 90 ms */
-        {DVT_CLAP, 48, 1331, 316, 13485, {0, 4096, 1678, 0, 2000, 30000, 35, 441, 3, 0, 0, 0, 0}},
-        /* six squares, band 7.1 kHz, tau 16 ms */
-        {DVT_HATC, 45, 893, 60, 9017, {1874, 5120, 2020, 2042, 7209, 32767, 0, 3, 0, 0, 0, 0, 0}},
-        /* tau 75 ms */
-        {DVT_HATO, 63, 893, 253, 13955, {1874, 5120, 1934, 2042, 1147, 32767, 0, 3, 0, 0, 0, 0, 0}},
-        /* mid tom 139 Hz, tau 58 ms, a little bend */
-        {DVT_TOM, 53, 785, 182, 4055, {8, 100, 1302, 1200, 0, 0, 0, 0, 0, 0, 0, 0, 0}},
-        /* 455 + 1667 Hz into a hard clip */
-        {DVT_RIM, 32, 1113, 12, 4599, {360, 12000, 30000, 32000, 0, 0, 0, 0, 0, 0, 0, 0, 0}},
-        /* squares 540 / 800 Hz, band 860 Hz */
-        {DVT_BELL, 50, 1161, 252, 2697, {109, 129, 3413, 30000, 45, 0, 0, 0, 0, 0, 0, 0, 0}},
+        {DVT_PUNCH, 64, 499, 198, 3124, 0},
+        {DVT_SNARE, 40, 845, 125, 5690, 9},
+        {DVT_CLAP, 48, 1331, 316, 13485, 21},
+        {DVT_HATC, 45, 893, 60, 9017, 29},
+        {DVT_HATO, 63, 893, 253, 13955, 38},
+        {DVT_TOM, 53, 785, 182, 4055, 47},
+        {DVT_RIM, 32, 1113, 12, 4599, 52},
+        {DVT_BELL, 50, 1161, 252, 2697, 56},
     },
     {   /* 10 */
-        /* 62 Hz swept from 90, tau 190 ms */
-        {DVT_PUNCH, 60, 561, 464, 2239, {103, 180, 0, 0, 0, 1233, 2600, 4096, 0, 0, 0, 0, 0}},
-        /* one shell 185 Hz swept from 280, noise tau 100 ms */
-        {DVT_SNARE, 40, 864, 418, 3710, {0, 115, 160, 77, 0, 9000, 1828, 8192, 30, 0, 32767, 0, 1828}},
-        /* 3 claps 28 ms apart, a 0.7 s tail */
-        {DVT_CLAP, 30, 1678, 3636, 2932, {0, 9102, 1715, 8000, 17000, 30000, 100, 1235, 3, 0, 0, 0, 0}},
-        /* four squares, band 7.2 kHz, tau 80 ms */
-        {DVT_HATC, 45, 1014, 300, 6315, {1900, 3277, 1444, 2042, 0, 19661, 0, 3, 2, 0, 0, 0, 0}},
-        /* tau 0.7 s */
-        {DVT_HATO, 63, 1014, 1516, 5167, {1900, 3277, 1444, 2042, 0, 19661, 0, 3, 2, 0, 0, 0, 0}},
-        /* (stand-in) a body of the kit: 120 Hz bent down from 160 */
-        {DVT_TOM, 53, 744, 377, 2858, {80, 30, 1444, 1500, 0, 0, 0, 0, 0, 0, 0, 0, 0}},
-        /* (stand-in) a short shell click, 740 Hz */
-        {DVT_RIM, 32, 1248, 25, 5868, {254, 22000, 9000, 8192, 0, 0, 0, 0, 0, 0, 0, 0, 0}},
-        /* the cymbal: band 4.2 kHz, 60 ms + 0.9 s */
-        {DVT_CYM, 53, 1014, 3773, 10841, {1766, 3413, 1729, 3413, 16384, 20000, 60, 19661, 0, 2, 0, 0, 0}},
+        {DVT_PUNCH, 60, 561, 464, 2239, 62},
+        {DVT_SNARE, 40, 864, 418, 3710, 71},
+        {DVT_CLAP, 30, 1678, 3636, 2932, 83},
+        {DVT_HATC, 45, 1014, 300, 6315, 91},
+        {DVT_HATO, 63, 1014, 1516, 5167, 91},
+        {DVT_TOM, 53, 744, 377, 2858, 100},
+        {DVT_RIM, 32, 1248, 25, 5868, 105},
+        {DVT_CYM, 53, 1014, 3773, 10841, 109},
     },
     {   /* 66 */
-        /* 64 Hz, a slow rise, tau 58 ms */
-        {DVT_PUNCH, 64, 570, 119, 4353, {0, 100, 0, 0, 0, 0, 0, 4096, 40, 0, 0, 0, 0}},
-        /* shells 280 / 397 Hz, bright noise, tau 14 ms */
-        {DVT_SNARE, 40, 979, 54, 10633, {107, 0, 100, 120, 6000, 1200, 1907, 8192, 30, 16000, 32767, 32767, 1828}},
-        /* (stand-in) the snare noise struck 3 times */
-        {DVT_CLAP, 48, 1777, 210, 7505, {0, 6827, 1870, 0, 6000, 30000, 50, 400, 3, 0, 0, 0, 0}},
-        /* noise through a narrow band at 8 kHz, tau 52 ms */
-        {DVT_HATC, 45, 1907, 225, 4594, {1907, 1024, 1870, 2042, 0, 0, 7000, 3, 6, 0, 0, 0, 0}},
-        /* tau 78 ms */
-        {DVT_HATO, 63, 1907, 197, 6084, {1907, 1024, 1870, 2042, 0, 0, 7000, 3, 6, 0, 0, 0, 0}},
-        /* a low conga 157 Hz, tau 30 ms */
-        {DVT_CONGA, 53, 819, 94, 5803, {0, 50, 1523, 0, 1500, 0, 0, 0, 0, 0, 0, 0, 0}},
-        /* 1.5 kHz, tau 2.7 ms */
-        {DVT_RIM, 32, 1441, 13, 8636, {304, 26000, 1000, 4096, 0, 0, 0, 0, 0, 0, 0, 0, 0}},
-        /* sines 830 / 613 Hz, tau 14 ms */
-        {DVT_RIM, 40, 1280, 60, 3629, {-84, 30000, 7500, 4096, 0, 0, 0, 0, 0, 0, 0, 0, 0}},
+        {DVT_PUNCH, 64, 570, 119, 4353, 119},
+        {DVT_SNARE, 40, 979, 54, 10633, 128},
+        {DVT_CLAP, 48, 1777, 210, 7505, 140},
+        {DVT_HATC, 45, 1907, 225, 4594, 148},
+        {DVT_HATO, 63, 1907, 197, 6084, 148},
+        {DVT_CONGA, 53, 819, 94, 5803, 157},
+        {DVT_RIM, 32, 1441, 13, 8636, 162},
+        {DVT_RIM, 40, 1280, 60, 3629, 166},
     },
     {   /* 55 */
-        /* 55 Hz dropping from 100, tau 45 ms */
-        {DVT_PUNCH, 60, 531, 103, 4388, {163, 120, 0, 1600, 0, 1444, 1500, 6000, 0, 0, 0, 0, 0}},
-        /* 245 Hz, noise 4.2 .. 7.6 kHz, tau 22 ms */
-        {DVT_SNARE, 40, 942, 92, 5087, {0, 26, 180, 64, 0, 9000, 1809, 4096, 100, 32767, 32000, 0, 1828}},
-        /* (stand-in) the snare noise struck 3 times */
-        {DVT_CLAP, 48, 1809, 175, 6050, {0, 5120, 1870, 0, 6000, 30000, 50, 360, 3, 0, 0, 0, 0}},
-        /* a cluster 8 .. 14.7 kHz + noise, tau 25 ms */
-        {DVT_HATC, 45, 1909, 94, 2473, {1996, 5120, 1940, 2042, 4000, 11469, 18022, 3, 3, 0, 0, 0, 0}},
-        /* tau 125 ms */
-        {DVT_HATO, 63, 1909, 354, 1662, {1996, 5120, 1940, 2042, 4000, 11469, 18022, 3, 3, 0, 0, 0, 0}},
-        /* a low tom 150 Hz, tau 57 ms */
-        {DVT_TOM, 53, 824, 179, 4091, {21, 600, 1523, 9000, 0, 0, 0, 0, 0, 0, 0, 0, 0}},
-        /* 500 + 1467 Hz, tau 2 ms */
-        {DVT_RIM, 32, 1139, 10, 5884, {435, 22000, 22000, 24576, 0, 0, 0, 0, 0, 0, 0, 0, 0}},
-        /* a wide cluster 0.7 .. 7.6 kHz, tau 34 ms */
-        {DVT_CYM, 50, 1240, 114, 13203, {1701, 4096, 1550, 4096, 22000, 20000, 30, 19661, 8192, 4, 0, 0, 0}},
+        {DVT_PUNCH, 60, 531, 103, 4388, 170},
+        {DVT_SNARE, 40, 942, 92, 5087, 179},
+        {DVT_CLAP, 48, 1809, 175, 6050, 191},
+        {DVT_HATC, 45, 1909, 94, 2473, 199},
+        {DVT_HATO, 63, 1909, 354, 1662, 199},
+        {DVT_TOM, 53, 824, 179, 4091, 208},
+        {DVT_RIM, 32, 1139, 10, 5884, 213},
+        {DVT_CYM, 50, 1240, 114, 13203, 217},
     },
     {   /* 77 */
-        /* 66 Hz, a swell, tau 140 ms */
-        {DVT_PUNCH, 60, 579, 337, 2590, {26, 450, 0, 1500, 520, 1478, 1800, 4096, 30, 0, 0, 0, 0}},
-        /* 226 Hz, noise 1.2 .. 8 kHz, 2.5 + 60 ms */
-        {DVT_SNARE, 40, 919, 251, 4125, {0, 0, 100, 37, 0, 20000, 1585, 10240, 25, 32767, 14000, 0, 1828}},
-        /* 8 claps 7 ms apart, a tail */
-        {DVT_CLAP, 48, 1393, 281, 8368, {0, 6302, 1585, 1500, 8000, 30000, 52, 322, 6, 0, 0, 0, 0}},
-        /* six pulses 3.7 .. 13.5 kHz, tau 80 ms */
-        {DVT_HATC, 45, 1690, 300, 3359, {1828, 8192, 1596, 2042, 0, 29491, 0, 3, 5, 0, 0, 0, 0}},
-        /* tau 0.47 s */
-        {DVT_HATO, 63, 1690, 1188, 2748, {1828, 8192, 1596, 2042, 0, 29491, 0, 3, 5, 0, 0, 0, 0}},
-        /* tom 140 Hz bent 7.5 %, tau 120 ms */
-        {DVT_TOM, 53, 797, 377, 2858, {20, 180, 1523, 2500, 0, 0, 0, 0, 0, 0, 0, 0, 0}},
-        /* claves 2350 / 3180 Hz, tau 30 ms */
-        {DVT_CLAVE, 32, 1568, 149, 2131, {84, 28000, 10000, 6348, 0, 0, 0, 0, 0, 0, 0, 0, 0}},
-        /* the cymbal: 34 ms + 0.3 s */
-        {DVT_CYM, 53, 1690, 1100, 7582, {1969, 5120, 1748, 5120, 24000, 16000, 34, 24576, 6554, 5, 0, 0, 0}},
-    },
-    {   /* DEEP (1.5.6): the pieces of 77 80 77 80 80 77 80 10 */
-        /* 77's kick 2 semitones down (66 -> 59 Hz), the swell, tau 140 ms */
-        {DVT_PUNCH, 60, 547, 337, 2590, {26, 450, 0, 1500, 520, 1478, 1800, 4096, 30, 0, 0, 0, 0}},
-        /* 80's snare: shells 173 / 336 Hz, noise 2.7 .. 7 kHz */
-        {DVT_SNARE, 40, 845, 125, 5690, {241, 0, 100, 53, 32767, 11000, 1678, 6827, 30, 0, 28000, 0, 1828}},
-        /* 77's claps: 8 claps 7 ms apart, a tail */
-        {DVT_CLAP, 48, 1393, 281, 8368, {0, 6302, 1585, 1500, 8000, 30000, 52, 322, 6, 0, 0, 0, 0}},
-        /* 80's hats: six squares, band 7.1 kHz */
-        {DVT_HATC, 45, 893, 60, 9017, {1874, 5120, 2020, 2042, 7209, 32767, 0, 3, 0, 0, 0, 0, 0}},
-        {DVT_HATO, 63, 893, 253, 13955, {1874, 5120, 1934, 2042, 1147, 32767, 0, 3, 0, 0, 0, 0, 0}},
-        /* 77's tom 140 Hz bent 7.5 % */
-        {DVT_TOM, 53, 797, 377, 2858, {20, 180, 1523, 2500, 0, 0, 0, 0, 0, 0, 0, 0, 0}},
-        /* 80's rim: 455 + 1667 Hz into a hard clip */
-        {DVT_RIM, 32, 1113, 12, 4599, {360, 12000, 30000, 32000, 0, 0, 0, 0, 0, 0, 0, 0, 0}},
-        /* 10's cymbal: band 4.2 kHz, 60 ms + 0.9 s */
-        {DVT_CYM, 53, 1014, 3773, 10841, {1766, 3413, 1729, 3413, 16384, 20000, 60, 19661, 0, 2, 0, 0, 0}},
-    },
-    {   /* TIGHT (1.5.6): the pieces of 55 66 80 55 55 55 66 80 */
-        /* 55's kick: 55 Hz dropping from 100, tau 45 ms */
-        {DVT_PUNCH, 60, 531, 103, 4388, {163, 120, 0, 1600, 0, 1444, 1500, 6000, 0, 0, 0, 0, 0}},
-        /* 66's snare: shells 280 / 397 Hz, bright noise, tau 14 ms */
-        {DVT_SNARE, 40, 979, 54, 10633, {107, 0, 100, 120, 6000, 1200, 1907, 8192, 30, 16000, 32767, 32767, 1828}},
-        /* 80's clap: band 1 kHz, 3 teeth 10 ms, tail 90 ms */
-        {DVT_CLAP, 48, 1331, 316, 13485, {0, 4096, 1678, 0, 2000, 30000, 35, 441, 3, 0, 0, 0, 0}},
-        /* 55's hats: a cluster 8 .. 14.7 kHz + noise */
-        {DVT_HATC, 45, 1909, 94, 2473, {1996, 5120, 1940, 2042, 4000, 11469, 18022, 3, 3, 0, 0, 0, 0}},
-        {DVT_HATO, 63, 1909, 354, 1662, {1996, 5120, 1940, 2042, 4000, 11469, 18022, 3, 3, 0, 0, 0, 0}},
-        /* 55's low tom 150 Hz */
-        {DVT_TOM, 53, 824, 179, 4091, {21, 600, 1523, 9000, 0, 0, 0, 0, 0, 0, 0, 0, 0}},
-        /* 66's rim: 1.5 kHz, tau 2.7 ms */
-        {DVT_RIM, 32, 1441, 13, 8636, {304, 26000, 1000, 4096, 0, 0, 0, 0, 0, 0, 0, 0, 0}},
-        /* 80's bell: squares 540 / 800 Hz, band 860 Hz */
-        {DVT_BELL, 50, 1161, 252, 2697, {109, 129, 3413, 30000, 45, 0, 0, 0, 0, 0, 0, 0, 0}},
-    },
-    {   /* PERC (1.5.6): the pieces of 10 77 77 66 66 66 77 66 */
-        /* 10's kick: 62 Hz swept from 90, tau 190 ms */
-        {DVT_PUNCH, 60, 561, 464, 2239, {103, 180, 0, 0, 0, 1233, 2600, 4096, 0, 0, 0, 0, 0}},
-        /* 77's snare: 226 Hz, noise 1.2 .. 8 kHz */
-        {DVT_SNARE, 40, 919, 251, 4125, {0, 0, 100, 37, 0, 20000, 1585, 10240, 25, 32767, 14000, 0, 1828}},
-        /* 77's claps */
-        {DVT_CLAP, 48, 1393, 281, 8368, {0, 6302, 1585, 1500, 8000, 30000, 52, 322, 6, 0, 0, 0, 0}},
-        /* 66's hats: noise through a narrow band at 8 kHz */
-        {DVT_HATC, 45, 1907, 225, 4594, {1907, 1024, 1870, 2042, 0, 0, 7000, 3, 6, 0, 0, 0, 0}},
-        {DVT_HATO, 63, 1907, 197, 6084, {1907, 1024, 1870, 2042, 0, 0, 7000, 3, 6, 0, 0, 0, 0}},
-        /* 66's low conga 157 Hz on TOM */
-        {DVT_CONGA, 53, 819, 94, 5803, {0, 50, 1523, 0, 1500, 0, 0, 0, 0, 0, 0, 0, 0}},
-        /* 77's claves on RIM: 2350 / 3180 Hz */
-        {DVT_CLAVE, 32, 1568, 149, 2131, {84, 28000, 10000, 6348, 0, 0, 0, 0, 0, 0, 0, 0, 0}},
-        /* 66's bell: sines 830 / 613 Hz */
-        {DVT_RIM, 40, 1280, 60, 3629, {-84, 30000, 7500, 4096, 0, 0, 0, 0, 0, 0, 0, 0, 0}},
+        {DVT_PUNCH, 60, 579, 337, 2590, 227},
+        {DVT_SNARE, 40, 919, 251, 4125, 236},
+        {DVT_CLAP, 48, 1393, 281, 8368, 248},
+        {DVT_HATC, 45, 1690, 300, 3359, 256},
+        {DVT_HATO, 63, 1690, 1188, 2748, 256},
+        {DVT_TOM, 53, 797, 377, 2858, 265},
+        {DVT_CLAVE, 32, 1568, 149, 2131, 270},
+        {DVT_CYM, 53, 1690, 1100, 7582, 274},
     },
 };
 
 /* ------------------------------------------------------- setup helpers (not in the sample loops) --- */
 /* 2^(x / 4096), 0 <= x < 16 * 4096, Q16 (a cubic for the fraction: within 0.01 %) */
-static uint32_t dv_exp2(uint32_t x)
+static __attribute__((noinline)) uint32_t dv_exp2(uint32_t x)
 {
     uint32_t f = x & 4095u, m;
     m = 65536u + ((f * (45594u + ((f * (14851u + ((f * 5092u) >> 12))) >> 12))) >> 12);
     return m << (x >> 12);
 }
 /* tau (us) -> per-sample decay, Q15: e^(-1 / (tau fs)), to the second order */
-static uint32_t dv_k(uint32_t us)
+static __attribute__((noinline)) uint32_t dv_k(uint32_t us)
 {
     uint32_t x = 743039u / (us | 1u);
     return x >= 32768u ? 0u : 32768u - x + ((x * x) >> 16);
@@ -368,6 +312,17 @@ static uint32_t dv_tau_of(uint32_t tau0, uint32_t oct16, uint32_t d)
 static uint32_t dv_tau(uint32_t type, uint32_t d) { return dv_tau_of(DV_DEF[type].tau0, DV_DEF[type].oct16, d); }
 /* p16 -> the SVF's cutoff index (0..127 << 8: 30 Hz .. 16 kHz) */
 static int32_t dv_cut(int32_t p16) { return clamp(((p16 - 360) * 4785) >> 8, 0, 127 << 8); }
+static __attribute__((noinline)) void dv_svf(tsvf_t *f, int32_t p16, int32_t k) { tsvf_coef_k(f, dv_cut(p16), k); }
+/* a drive g (Q12, at least x1) and its level kept (Q15); dv_drive_coef: DRV 0..127 -> x1..x4 */
+static __attribute__((noinline)) void dv_drive(int32_t *g, int32_t *keep, int32_t d)
+{
+    *g = d < 4096 ? 4096 : d;
+    *keep = (int32_t)((19661u << 15) / (uint32_t)softclip((19661 * *g) >> 12));
+}
+static __attribute__((noinline)) void dv_drive_coef(int32_t drv, int32_t *g, int32_t *mk)
+{
+    dv_drive(g, mk, 4096 + drv * 3 * 4096 / 127);
+}
 /* p16 -> one-pole coefficient, Q15: w / (1 + w), w = 2 pi f / fs */
 static int32_t dv_pole(int32_t p16)
 {
@@ -390,9 +345,8 @@ static void dv_setup_own(dv_coef_t *c, const dv_param_t *p)
 {
     uint32_t t = p->type < DVT_COUNT ? p->type : 0u, d = p->decay, tn = p->tone, x = p->extra;
     int32_t p16 = clamp(DV_DEF[t].p16 + p->tune, DV_DEF[t].lo, DV_DEF[t].hi), acc = p->accent;
-    uint32_t tau = dv_tau(t, d), i;
-    for (i = 0; i < sizeof *c / 4u; i++)
-        ((uint32_t *)c)[i] = 0;
+    uint32_t tau = dv_tau(t, d);
+    memset(c, 0, sizeof *c);
     c->type = (uint8_t)t;
     c->mrow = t == DVT_CYM;
     c->inc[0] = DV_P16(p16);
@@ -405,7 +359,7 @@ static void dv_setup_own(dv_coef_t *c, const dv_param_t *p)
     case DVT_ROUND: {
         int32_t punch = t == DVT_PUNCH, b = punch ? (int32_t)tn * 576 / 127 : (int32_t)tn * 192 / 127;   /* stage 2:
                                                           * +3 / +1 octave at TONE 127 */
-        int32_t a = punch ? 384 : 0, g;                  /* stage 1: +2 octaves (p16) */
+        int32_t a = punch ? 384 : 0;                     /* stage 1: +2 octaves (p16) */
         c->span[1] = DV_P16(p16 + b) - c->inc[0];
         c->span[0] = DV_P16(p16 + a + b) - DV_P16(p16 + b);
         c->k[0] = dv_k(1500);                            /* attack sweep tau 1.5 ms */
@@ -418,9 +372,7 @@ static void dv_setup_own(dv_coef_t *c, const dv_param_t *p)
         c->inc[2] = c->inc[1] >> 1;
         c->click = (uint16_t)(0xFFFFFFFFu / c->inc[2]);
         c->g[2] = (punch ? 9000 : 5000) + acc * 24;      /* click level */
-        g = 4096 + (int32_t)x * 3 * 4096 / 127;          /* DRIVE: x1 .. x4 into the soft clip, Q12 */
-        c->g[3] = g;
-        c->g[4] = (int32_t)((19661u << 15) / (uint32_t)softclip((19661 * g) >> 12));   /* level kept */
+        dv_drive_coef((int32_t)x, &c->g[3], &c->g[4]);   /* DRIVE: x1 .. x4 into the soft clip, Q12, level kept */
         break;
     }
     case DVT_SNARE:
@@ -430,7 +382,7 @@ static void dv_setup_own(dv_coef_t *c, const dv_param_t *p)
         c->k[1] = dv_k(tau * 2u / 5u);                   /* shell: 0.4 x the noise body */
         c->k[2] = dv_k(3000);                            /* noise spike */
         c->kb[0] = dv_kb(tau);
-        tsvf_coef_k(&c->f[0], dv_cut(1715 + (int32_t)tn * 160 / 127 - 80), 5120);   /* 2.5 .. 7 kHz, Q 0.8 */
+        dv_svf(&c->f[0], 1715 + (int32_t)tn * 160 / 127 - 80, 5120);   /* 2.5 .. 7 kHz, Q 0.8 */
         c->hp = dv_pole(1777);                           /* bright noise above 5 kHz */
         c->g[0] = 19000;                                 /* 2nd shell sine */
         c->g[1] = dv_lin(tn, 8192, 16384) * 3 / 2;       /* shell level */
@@ -439,7 +391,7 @@ static void dv_setup_own(dv_coef_t *c, const dv_param_t *p)
         c->g[4] = 8000;                                  /* bright noise */
         break;
     case DVT_CLAP:
-        tsvf_coef_k(&c->f[0], dv_cut(p16), 4096);        /* Q 1 */
+        dv_svf(&c->f[0], p16, 4096);                     /* Q 1 */
         c->hp = dv_pole(1680 + p16 - DV_DEF[t].p16);     /* brightness: noise above 3.5 kHz (with TUNE) */
         c->k[0] = dv_k(5000);                            /* tooth tau */
         c->kb[0] = dv_kb(tau);
@@ -452,7 +404,7 @@ static void dv_setup_own(dv_coef_t *c, const dv_param_t *p)
     case DVT_HATC:
     case DVT_HATO: {
         int32_t dp = p16 - DV_DEF[t].p16, cl = t == DVT_HATC, tp;
-        tsvf_coef_k(&c->f[0], dv_cut(1874 + dp), 5120);  /* 7.1 kHz with TUNE, Q 0.8 */
+        dv_svf(&c->f[0], 1874 + dp, 5120);               /* 7.1 kHz with TUNE, Q 0.8 */
         tp = (int32_t)tn * 384 / 127 - 192 + dp;          /* TONE: +-12 semitones on both high-passes */
         dv_hp1(&c->g[2], &c->g[3], (cl ? 2020 : 1934) + tp);   /* 12 / 8.8 kHz */
         dv_hp1(&c->g[4], &c->g[5], 2042 + tp);           /* the sizzle: 13 kHz */
@@ -490,15 +442,15 @@ static void dv_setup_own(dv_coef_t *c, const dv_param_t *p)
         break;
     case DVT_BELL:
         c->inc[1] = DV_P16(p16 + 109);                   /* x1.48 */
-        tsvf_coef_k(&c->f[0], dv_cut(p16 + 130 + (int32_t)tn * 192 / 127 - 96), 3413);   /* 1.6 f, Q 1.2 */
+        dv_svf(&c->f[0], p16 + 130 + (int32_t)tn * 192 / 127 - 96, 3413);   /* 1.6 f, Q 1.2 */
         c->k[0] = dv_k(4000);
         c->kb[0] = dv_kb(tau);
         c->g[0] = dv_lin(x, 8000, 40000) + acc * 40;     /* STRIKE */
         c->g[1] = dv_lin(tn, 0, 5000);                   /* TONE: the squares themselves (brighter) */
         break;
     case DVT_CYM:
-        tsvf_coef_k(&c->f[0], dv_cut(1870 + p16 - DV_DEF[t].p16), 5120);   /* 7 kHz with TUNE, Q 0.8 */
-        tsvf_coef_k(&c->f[1], dv_cut(1678 + p16 - DV_DEF[t].p16), 5851);   /* 3.5 kHz, Q 0.7 */
+        dv_svf(&c->f[0], 1870 + p16 - DV_DEF[t].p16, 5120);   /* 7 kHz with TUNE, Q 0.8 */
+        dv_svf(&c->f[1], 1678 + p16 - DV_DEF[t].p16, 5851);   /* 3.5 kHz, Q 0.7 */
         c->kb[0] = dv_kb(tau);                           /* ring */
         c->kb[1] = dv_kb(150000);                        /* strike / body */
         c->g[0] = dv_lin(tn, 6000, 26000);               /* high band */
@@ -510,27 +462,20 @@ static void dv_setup_own(dv_coef_t *c, const dv_param_t *p)
 
 /* x (0..127) of a design value v at 64: v x / 64 */
 static int32_t dv_at(int32_t v, uint32_t x) { return v * (int32_t)x / 64; }
-/* a drive g (Q12, at least x1) and its level kept (Q15) */
-static void dv_drive(int32_t *g, int32_t *keep, int32_t d)
-{
-    *g = d < 4096 ? 4096 : d;
-    *keep = (int32_t)((19661u << 15) / (uint32_t)softclip((19661 * *g) >> 12));
-}
 
 /* a model kit's voice: the same runs, the kit's numbers (DV_KIT). TUNE TONE DECAY extra (SNAP) and the accent move
  * them as they move Felucca's own (64: the kit's design) */
 static void dv_setup_kit(dv_coef_t *c, const dv_param_t *p)
 {
-    uint32_t kit = DV_KITOF(p->type) - 1u, d = p->decay, tn = p->tone, x = p->extra, i;
-    const dv_kit_t *K = &DV_KIT[kit][p->type & 7u];
-    const int16_t *v = K->v;
-    int32_t p16, dp, acc = p->accent;
+    uint32_t kit = DV_KITOF(p->type) - 1u, lane = p->type & 7u, d = p->decay, tn = p->tone, x = p->extra;
+    const dv_kit_t *K = &DV_KIT[kit < 5u ? kit : DV_KIT_MIX[kit - 5u][lane]][lane];
+    const int16_t *v = &DV_KIT_V[K->voff];
+    int32_t kp16 = K->p16 - (kit == 5u && !lane ? 32 : 0), p16, dp, acc = p->accent;
     uint32_t tau;
-    p16 = clamp(K->p16 + p->tune, K->p16 - 192, K->p16 + 192);
-    dp = p16 - K->p16;
+    p16 = clamp(kp16 + p->tune, kp16 - 192, kp16 + 192);
+    dp = p16 - kp16;
     tau = dv_tau_of(K->tau0, K->oct16, d);
-    for (i = 0; i < sizeof *c / 4u; i++)
-        ((uint32_t *)c)[i] = 0;
+    memset(c, 0, sizeof *c);
     c->type = K->run;                                    /* (the run; the lane's type is the caller's) */
     c->inc[0] = DV_P16(p16);
     c->metal = (int16_t)p16;
@@ -545,7 +490,6 @@ static void dv_setup_kit(dv_coef_t *c, const dv_param_t *p)
         c->k[1] = dv_k((uint32_t)v[1] * 100u);
         c->k[2] = v[8] ? dv_k((uint32_t)v[8] * 100u) : 0;   /* the rise */
         c->kb[0] = dv_kb(tau);
-        c->hold = (uint16_t)v[9];
         c->g[0] = v[3];
         c->g[1] = v[4];
         if (v[5]) {
@@ -564,8 +508,8 @@ static void dv_setup_kit(dv_coef_t *c, const dv_param_t *p)
         c->k[1] = dv_k(tau * (uint32_t)v[3] / 64u);
         c->k[2] = dv_k((uint32_t)v[8] * 100u);
         c->kb[0] = dv_kb(tau);
-        tsvf_coef_k(&c->f[0], dv_cut(v[6] + ((int32_t)tn - 64) * 2 + dp), v[7]);
-        c->hp = dv_pole(v[12] + dp);
+        dv_svf(&c->f[0], v[6] + ((int32_t)tn - 64) * 2 + dp, v[7]);
+        c->hp = dv_pole(1828 + dp);
         c->g[0] = v[4];
         c->g[1] = v[5];
         c->g[2] = dv_at(v[10], x);
@@ -573,20 +517,20 @@ static void dv_setup_kit(dv_coef_t *c, const dv_param_t *p)
         c->g[4] = v[11];
         break;
     case DVT_CLAP:
-        tsvf_coef_k(&c->f[0], dv_cut(p16 + ((int32_t)tn - 64) * 2), v[1]);
-        c->hp = dv_pole(v[2] + dp);
-        c->k[0] = dv_k((uint32_t)v[6] * 100u);
+        dv_svf(&c->f[0], p16 + ((int32_t)tn - 64) * 2, v[0]);
+        c->hp = dv_pole(v[1] + dp);
+        c->k[0] = dv_k((uint32_t)v[5] * 100u);
         c->kb[0] = dv_kb(tau);
-        c->hold = (uint16_t)(v[7] * (int32_t)(x + 64u) / 128);
-        c->click = (uint16_t)v[8];
-        c->g[0] = dv_at(v[3], tn);
-        c->g[1] = v[4];
-        c->g[2] = v[5] + acc * 20;
+        c->hold = (uint16_t)(v[6] * (int32_t)(x + 64u) / 128);
+        c->click = (uint16_t)v[7];
+        c->g[0] = dv_at(v[2], tn);
+        c->g[1] = v[3];
+        c->g[2] = v[4] + acc * 20;
         break;
     case DVT_HATC:
     case DVT_HATO: {
         int32_t tp = ((int32_t)tn - 64) * 3 + dp;
-        tsvf_coef_k(&c->f[0], dv_cut(v[0] + dp + ((int32_t)tn - 64) * 2), v[1]);
+        dv_svf(&c->f[0], v[0] + dp + ((int32_t)tn - 64) * 2, v[1]);
         dv_hp1(&c->g[2], &c->g[3], v[2] + tp);
         dv_hp1(&c->g[4], &c->g[5], v[3] + tp);
         c->g[1] = dv_at(v[4], x) + (x > 64u ? ((int32_t)x - 64) * 64 : 0);   /* (SNAP above 64: up to x1 more) */
@@ -599,8 +543,8 @@ static void dv_setup_kit(dv_coef_t *c, const dv_param_t *p)
         break;
     }
     case DVT_CYM:
-        tsvf_coef_k(&c->f[0], dv_cut(v[0] + dp), v[1]);
-        tsvf_coef_k(&c->f[1], dv_cut(v[2] + dp), v[3]);
+        dv_svf(&c->f[0], v[0] + dp, v[1]);
+        dv_svf(&c->f[1], v[2] + dp, v[3]);
         c->kb[0] = dv_kb(tau);
         c->kb[1] = dv_kb((uint32_t)v[6] * 1000u);
         c->g[0] = clamp(dv_at(v[4], tn), 0, 32767);
@@ -618,8 +562,7 @@ static void dv_setup_kit(dv_coef_t *c, const dv_param_t *p)
         c->hp = dv_pole(v[2] + ((int32_t)tn - 64) * 3);
         c->g[0] = dv_at(v[3], tn);
         c->g[2] = dv_at(v[4], tn);
-        c->g[1] = tn > 64u ? (v[5] > 4096 ? v[5] : 4096) + ((int32_t)tn - 64) * 64 : v[5];   /* (TONE above 64:
-                                                          * into the soft clip, up to x1 more) */
+        c->g[1] = tn > 64u ? 4096 + ((int32_t)tn - 64) * 64 : 0;   /* (TONE above 64: into the soft clip, up to x1 more) */
         break;
     case DVT_RIM:
     case DVT_CLAVE:
@@ -631,7 +574,7 @@ static void dv_setup_kit(dv_coef_t *c, const dv_param_t *p)
         break;
     default:                                             /* DVT_BELL */
         c->inc[1] = DV_P16(p16 + v[0]);
-        tsvf_coef_k(&c->f[0], dv_cut(p16 + v[1] + ((int32_t)tn - 64) * 2), v[2]);
+        dv_svf(&c->f[0], p16 + v[1] + ((int32_t)tn - 64) * 2, v[2]);
         c->k[0] = dv_k((uint32_t)v[4] * 100u);
         c->kb[0] = dv_kb(tau);
         c->g[0] = dv_at(v[3], x) * 2 + acc * 40;
@@ -640,7 +583,7 @@ static void dv_setup_kit(dv_coef_t *c, const dv_param_t *p)
     }
 }
 
-static void dv_setup(dv_coef_t *c, const dv_param_t *p)
+static __attribute__((noinline)) void dv_setup(dv_coef_t *c, const dv_param_t *p)
 {
     if (DV_KITOF(p->type) - 1u < DV_NKIT)
         dv_setup_kit(c, p);
@@ -648,7 +591,7 @@ static void dv_setup(dv_coef_t *c, const dv_param_t *p)
         dv_setup_own(c, p);
 }
 
-static void dv_metal_tune(dv_metal_t *b, const dv_coef_t *c)
+static __attribute__((noinline)) void dv_metal_tune(dv_metal_t *b, const dv_coef_t *c)
 {
     uint32_t i, inc = DV_P16(c->metal);
     const uint16_t *r = DV_METAL_R[c->mrow];
@@ -854,7 +797,10 @@ static __attribute__((noinline)) void dv_bell_run(const dv_coef_t *c, dv_voice_t
         x = (int32_t)((p0 >> 31) + (p1 >> 31)) * 16384 - 16384;   /* two squares, +-16384 each */
         x = dv_bp(&c->f[0], x, v->s) + ((x * c->g[1]) >> 15);
         a += d;
-        y[i] = (x * (((a >> 5) + (((int32_t)(e >> 1) * c->g[0]) >> 15)) >> 2)) >> 13;
+        /* The bell transient can exceed signed Q15. Keep the original low word
+         * of each product before arithmetic shifting it back to signal level. */
+        int32_t hit = (int32_t)((e >> 1) * (uint32_t)c->g[0]) >> 15;
+        y[i] = (int32_t)((uint32_t)x * (uint32_t)(((a >> 5) + hit) >> 2)) >> 13;
         e = (e * c->k[0]) >> 15;
     }
     v->ph[0] = p0, v->ph[1] = p1, v->e[0] = e;
@@ -892,9 +838,7 @@ static __attribute__((noinline)) void dv_metal_mix(const dv_coef_t *c, dv_voice_
 /* ------------------------------------------------------------------- the API --- */
 static void dv_init(dv_voice_t *v, uint32_t type)
 {
-    uint32_t i;
-    for (i = 0; i < sizeof *v / 4u; i++)
-        ((uint32_t *)v)[i] = 0;
+    memset(v, 0, sizeof *v);
     v->type = (uint8_t)type;
 }
 
@@ -903,7 +847,7 @@ static void dv_choke(dv_voice_t *v) { v->choke = 1; }
 static uint32_t dv_uses_metal(uint32_t type) { return type == DVT_HATC || type == DVT_HATO || type == DVT_CYM; }
 
 /* a hit: every state from rest (phases, filters, noise seed), so that each hit renders the same */
-static void dv_strike(const dv_coef_t *c, dv_voice_t *v)
+static __attribute__((noinline)) void dv_strike(const dv_coef_t *c, dv_voice_t *v)
 {
     dv_init(v, c->type);
     v->live = 1;
@@ -932,8 +876,9 @@ static void dv_strike(const dv_coef_t *c, dv_voice_t *v)
 static __attribute__((noinline)) void dv_out(const dv_coef_t *c, int32_t *y, uint32_t n)
 {
     uint32_t i;
+    int32_t outg = c->out;
     for (i = 0; i < n; i++) {
-        int32_t s = (y[i] * c->out) >> 12, a = s < 0 ? -s : s;
+        int32_t s = (y[i] * outg) >> 12, a = s < 0 ? -s : s;
         if (a > 16384) {
             a = 16384 + (softclip((a - 16384) * 2) >> 1);   /* (at most 32179) */
             s = s < 0 ? -a : a;
@@ -994,7 +939,12 @@ static void dv_run(const dv_coef_t *c, dv_voice_t *v, const int32_t *metal, int3
 /* the run a type plays through (DVT_*): itself, or its model kit's lane's */
 static uint32_t dv_run_type(uint32_t type)
 {
-    return DV_KITOF(type) - 1u < DV_NKIT ? DV_KIT[DV_KITOF(type) - 1u][type & 7u].run : type < DVT_COUNT ? type : 0u;
+    uint32_t kit = DV_KITOF(type) - 1u;
+    if (kit < DV_NKIT) {
+        uint32_t lane = type & 7u;
+        return DV_KIT[kit < 5u ? kit : DV_KIT_MIX[kit - 5u][lane]][lane].run;
+    }
+    return type < DVT_COUNT ? type : 0u;
 }
 
 /* the designed parameters of a type (LEVEL 100, no accent); a model kit's lane: 64 each */
