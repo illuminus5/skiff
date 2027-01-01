@@ -144,14 +144,9 @@ static void sks_pack(sks_t *s, const uint8_t (*ff)[32], uint32_t user, uint32_t 
     memcpy(s->cpal_cols, &ff[14][8], sizeof s->cpal_cols);
     memcpy(s->ml, &ff[ENGI_DIGITAL][2], sizeof s->ml);
 }
-/* b, n bytes of a stored settings record: SKS1, or (before 2.0) PER4 (.. PER1 with FELUCCA_LEGACY). Normalized in place;
- * 1 = current, 2 = migrated, 0 = invalid. An SKS1 is read as the PER4 it names (Skiff's: its mark), its room kept */
-static int settings_import(void *b, int n)
+static __attribute__((noinline)) int settings_import_sks(sks_t *s)
 {
-    sks_t *s = (sks_t *)b;
     persist_t p;
-    if (n != (int)sizeof *s || s->magic != SKS_MAGIC)
-        return settings_import_per((persist_t *)b, n);
     p.magic = PERSIST_MAGIC; p.palette = s->palette; p.lowcut = s->lowcut; p.zoom = s->zoom; p.bold = s->bold;
     p.panel = s->panel;
     memcpy(p.favorites.factory, s->fav, sizeof s->fav);
@@ -164,6 +159,15 @@ static int settings_import(void *b, int n)
     s->palette = p.palette;
     sks_pack(s, (const uint8_t (*)[32])p.favorites.factory, p.favorites.user, p.favorites.filter);
     return 1;
+}
+/* b, n bytes of a stored settings record: SKS1, or (before 2.0) PER4 (.. PER1 with FELUCCA_LEGACY). Normalized in place;
+ * 1 = current, 2 = migrated, 0 = invalid. An SKS1 is read as the PER4 it names (Skiff's: its mark), its room kept */
+static int settings_import(void *b, int n)
+{
+    sks_t *s = (sks_t *)b;
+    if (n != (int)sizeof *s || s->magic != SKS_MAGIC)
+        return settings_import_per((persist_t *)b, n);
+    return settings_import_sks(s);
 }
 
 /* Start with the last imported/saved object, including fields owned by a

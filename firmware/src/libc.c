@@ -2,11 +2,20 @@
  * Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments */
 /* The few libc routines the compiler may call implicitly (struct copies,
  * zeroing). Freestanding: no other libc. */
+/* Skiff: the aligned paths also copy structures and arrays of narrower elements. */
+typedef uint32_t mem_word_t __attribute__((may_alias));
 void *memset(void *d, int c, unsigned n)
 {
-    unsigned char *p = d;
+    unsigned char *p = d, b = (unsigned char)c;
+    if (!((uintptr_t)p & 3u) && n >= 4u) {
+        uint32_t w = (uint32_t)b * 0x01010101u;
+        mem_word_t *pw = d;
+        for (; n >= 4u; n -= 4u)
+            *pw++ = w;
+        p = (unsigned char *)pw;
+    }
     while (n--)
-        *p++ = (unsigned char)c;
+        *p++ = b;
     return d;
 }
 
@@ -14,6 +23,14 @@ void *memcpy(void *d, const void *s, unsigned n)
 {
     unsigned char *p = d;
     const unsigned char *q = s;
+    if (!(((uintptr_t)p | (uintptr_t)q) & 3u) && n >= 4u) {
+        mem_word_t *pw = d;
+        const mem_word_t *qw = s;
+        for (; n >= 4u; n -= 4u)
+            *pw++ = *qw++;
+        p = (unsigned char *)pw;
+        q = (const unsigned char *)qw;
+    }
     while (n--)
         *p++ = *q++;
     return d;
@@ -53,6 +70,13 @@ static void str_cpy(char *d, const char *s, unsigned max)
         i++;
     }
     d[i] = 0;
+}
+
+static __attribute__((noinline)) void str_cat(char *d, const char *s, unsigned cap)
+{
+    unsigned i = str_len(d);
+    if (i < cap)
+        str_cpy(d + i, s, cap - i);
 }
 
 /* decimal with an optional fixed point: fmt_fix(buf, -63, 1) -> "-6.3" */

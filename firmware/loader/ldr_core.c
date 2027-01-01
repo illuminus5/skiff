@@ -79,7 +79,7 @@ static void ldr_sfc(uint8_t *p, uint32_t n, uint32_t base_off, uint32_t key)
 }
 
 /* chip key from the device's flash head: JLFS top entries (ENC 0xFFFF) -> isd_config.ini blob */
-static int ldr_chip_key(uint32_t *key)
+static __attribute__((noinline)) int ldr_chip_key(uint32_t *key)
 {
     uint8_t e[32], blob[34];
     uint32_t off, i, sum, k;
@@ -111,7 +111,7 @@ static int ldr_chip_key(uint32_t *key)
 
 /* 2b. flash.bin [0, fl_size) from the host, before any erase: its CRC16 must be the UFW entry's (want); sc gets
  * the CRC16 of each app sector as it came in */
-static int ldr_check(uint32_t fl_off, uint32_t fl_size, uint32_t want, uint16_t *sc, uint8_t *b)
+static __attribute__((noinline)) int ldr_check(uint32_t fl_off, uint32_t fl_size, uint32_t want, uint16_t *sc, uint8_t *b)
 {
     uint32_t i, n, crc = 0;
     for (i = 0; i < fl_size; i += n) {
@@ -127,10 +127,19 @@ static int ldr_check(uint32_t fl_off, uint32_t fl_size, uint32_t want, uint16_t 
     return crc == want ? 0 : -12;
 }
 
-static int ldr_session(void)
+/* 1 = flash sector s matches sec, 0 = differs, -8 = flash read error */
+static __attribute__((noinline)) int ldr_same_sec(uint32_t s, const uint8_t *sec, uint8_t *cur)
 {
-    static uint8_t hdr[0x400], sec[0x1000], cur[0x1000];
+    if (ldr_fread(s, cur, 0x1000u))
+        return -8;
+    return ota_memeq(sec, cur, 0x1000u);
+}
+
+static __attribute__((noinline)) int ldr_session(void)
+{
+    static uint8_t sec[0x1000], cur[0x1000];
     static uint16_t sc[LDR_NSEC];
+    uint8_t *hdr = cur;                                  /* (cur is unused until step 3: saves 1 KiB BSS) */
     uint32_t i, k, fl_off, fl_size, ota_off, ota_len, key, s, want = ~0u, done = 0;   /* (no CRC16: no flash.bin entry) */
     int rc;
     uint32_t n, head_gone = 0;                           /* (step 3: the app's header erased) */
@@ -173,9 +182,9 @@ static int ldr_session(void)
             if (again == 2u)
                 return -13;
         }
-        if (ldr_fread(s, cur, 0x1000u))
-            return -8;
-        if (!ota_memeq(sec, cur, 0x1000u)) {
+        if ((rc = ldr_same_sec(s, sec, cur)) < 0)
+            return rc;
+        if (!rc) {
             uint32_t tries;
             if (!head_gone && s != LDR_APP_LO) {         /* (the first sector that changes: the header goes first) */
                 if (ldr_erase(LDR_APP_LO))
@@ -188,9 +197,9 @@ static int ldr_session(void)
                 for (k = 0; k < 0x1000u; k += 256u)
                     if (ldr_prog(s + k, sec + k, 256))
                         return -10;
-                if (ldr_fread(s, cur, 0x1000u))
-                    return -8;
-                if (ota_memeq(sec, cur, 0x1000u))
+                if ((rc = ldr_same_sec(s, sec, cur)) < 0)
+                    return rc;
+                if (rc)
                     break;
             }
             if (tries == 2u)

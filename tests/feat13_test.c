@@ -1057,16 +1057,16 @@ static int midi_learn_channels(void)
     events_block(CTL);
     midi_event(0x90u, 9, 60, 100);                      /* channel 10: T2 */
     midi_event(0x90u, 1, 62, 100);                      /* channel 2: no track's now */
-    ok &= ui.menu == 0u && midi_notes[9][60] == 2u && midi_notes[1][62] == 0u;
+    ok &= ui.menu == 0u && midi_owner(9, 60) == 2u && midi_owner(1, 62) == 0u;
     menu_put(MI_TCH3, 10);                              /* T3 on 10 too: the first, T2, plays it ((2.2) the rows' values: */
     midi_event(0x90u, 9, 64, 100);                      /* OFF, CH 1..16, CH 1..16 EXT) */
-    ok &= midi_notes[9][64] == 2u;
+    ok &= midi_owner(9, 64) == 2u;
     menu_put(MI_TCH2, 2);                               /* T2 back on 2: T3 hears 10 (its notes held there kept: T3's */
     events_block(CTL);                                  /* channel), CH1-6's names again but for T3 */
     ok &= midi_slot(9) == 2 && midi_slot(1) == 1 && str_eq(menu_vname(MI_ROUTE, 0), "TRACK");
     menu_put(MI_TCH3, 3);
     events_block(CTL);                                  /* channel 10 no track's: its held notes let go */
-    ok &= midi_notes[9][60] == 0u && midi_notes[9][64] == 0u && midi_slot(9) < 0 &&
+    ok &= midi_owner(9, 60) == 0u && midi_owner(9, 64) == 0u && midi_slot(9) < 0 &&
           str_eq(menu_vname(MI_ROUTE, 0), "CH1-6");
     song.g[G_ROUTE] = 1;                                /* SEL: every channel the selected track, the channels aside */
     ok &= midi_track(9) == TSEL;

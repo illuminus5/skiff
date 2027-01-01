@@ -351,7 +351,10 @@ static struct {
     char msg2[24];               /* a second message, shown when the first is over */
     uint32_t enc_t[NE];
     /* drawn-state cache */
-    char col[4][32];
+    uint32_t col_h[4][2];
+#if !FELUCCA_FLASH
+    char col[4][32];             /* host test inspection (ratchet_test, ui_render) */
+#endif
     uint32_t graph_sig, head_sig, foot_sig, frame;
     /* rolling digits (ui_draw.c roll_*): the four card values and the header BPM */
     struct {
@@ -584,13 +587,14 @@ static int32_t graph_pad(void) { return (int32_t)foot_less() / 2; }
 static uint32_t foot_y(void) { return Y_FOOT + foot_less(); }
 static uint32_t foot_h(void) { return H_FOOT - foot_less(); }
 static int32_t foot_line_y(void) { return 19 - (int32_t)foot_less(); }   /* the names' line in the footer's canvas */
-static int large_face_has(const char *s)                /* every glyph of s in the sparse L face */
+static int face_has(const aafont_t *f, const char *s)   /* every glyph of s in a sparse face (V, L) */
 {
     for (; *s; s++)
-        if (glyph_at(&AF_L, fold(&AF_L, (uint8_t)*s)) < 0)
+        if (glyph_at(f, fold(f, (uint8_t)*s)) < 0)
             return 0;
     return 1;
 }
+#define large_face_has(s) face_has(&AF_L, (s))
 static int32_t ink_w(const aafont_t *f, const char *s)
 {
     int32_t b[4];
@@ -789,10 +793,8 @@ static uint32_t page_lane(void) { return *page_lane_p() % 8u; }
 #define MSG_T 90u
 static void ui_say(const char *a, const char *b)
 {
-    uint32_t n;
     str_cpy(ui.msg, a, sizeof ui.msg);
-    n = str_len(ui.msg);
-    str_cpy(ui.msg + n, b, sizeof ui.msg - n);
+    str_cat(ui.msg, b, sizeof ui.msg);
     ui.msg_t = MSG_T;
     ui.msg2[0] = 0;
     ui.take_t = 0;                                     /* (Skiff: a newer word ends the TAKE box: an undo, a notice) */
@@ -1276,8 +1278,8 @@ static void page_none(const char *title)
 {
     char b[24];
     str_cpy(b, "NO ", sizeof b);
-    str_cpy(b + 3, title, sizeof b - 3u);
-    str_cpy(b + str_len(b), " ON ", sizeof b - str_len(b));
+    str_cat(b, title, sizeof b);
+    str_cat(b, " ON ", sizeof b);
     ui_say(b, ENGINES[TSEL->eng_req % NENGINES]->name);
 }
 static void open_family(uint32_t fam)
@@ -1374,10 +1376,10 @@ static const char *page_head(void)
         return pg->title;
     off = step_off(&all, 1);                            /* ((2.0, #44) a chain's steps counted on: NOTES 69) */
     str_cpy(hb, pg->title, sizeof hb);
-    str_cpy(hb + str_len(hb), " ", 2);
+    str_cat(hb, " ", sizeof hb);
     fmt_int(hb + str_len(hb), (int32_t)(sel_lo() + off) + 1);
     if (nsel.a1) {
-        str_cpy(hb + str_len(hb), "-", 2);
+        str_cat(hb, "-", sizeof hb);
         fmt_int(hb + str_len(hb), (int32_t)(sel_hi() + off) + 1);
     }
     return hb;
@@ -1420,21 +1422,21 @@ enum { UNDO_SOUND = 1, UNDO_PAT = 2, UNDO_MOT = 4, UNDO_KIT = 8, UNDO_LISTS = 16
                                                                      * UNDO_KIT, Skiff phase 7: INIT on DRUM-X,
                                                                      * the project's kit: sound_init) */
 typedef struct {
+    const char *name;            /* (Skiff) what it undoes: TAKE, CLEAR, PATTERN, SOUND, a tool's name (the undo box) */
+    uint32_t after;              /* track_sig right after the last load */
+    uint32_t t_ms;               /* time of the last load (the editor's SETs after it belong to it) */
+    motion_store_t motion_backup; /* one track only, swaps with the shared event pool on undo */
+    uint16_t seq;                /* (2.0) its number (undo_push; 0: none): a SET layer's OCT- finds its copy by it */
     uint8_t trk;                 /* track + 1, 0 = nothing to undo */
     uint8_t keep;                /* the track is as the last load left it (undo.after): a next load keeps the copy */
     uint8_t what;                /* UNDO_SOUND | UNDO_PAT: what the loads since the copy changed (undo_swap) */
     uint8_t eng, preset, user;
     uint8_t pid;                 /* (Skiff phase 5) the pattern the track was on (trk_pid): only there does it undo */
     uint8_t fm6_slot;            /* the track's FM6 patch and its SLOT (eng_fm6.c): an edited or a project's */
-    uint8_t fm6[FP_SIZE + 1u];   /* patch is the track's own, not a factory one */
+    uint8_t fm6[FM6_PACKED];     /* patch is the track's own, not a factory one (packed) */
     dx_lane_t dx[DV_NLANE];      /* (Skiff phase 7, UNDO_KIT) the DRUM-X kit as it was */
-    int16_t p[P_COUNT];
+    int8_t p[P_COUNT];
     step_t step[NSTEP];
-    motion_store_t motion_backup; /* one track only, swaps with the shared event pool on undo */
-    uint32_t after;              /* track_sig right after the last load */
-    uint32_t t_ms;               /* time of the last load (the editor's SETs after it belong to it) */
-    const char *name;            /* (Skiff) what it undoes: TAKE, CLEAR, PATTERN, SOUND, a tool's name (the undo box) */
-    uint16_t seq;                /* (2.0) its number (undo_push; 0: none): a SET layer's OCT- finds its copy by it */
 } undo_t;
 /* Skiff: UNDO_N copies in a ring (.ramx, after the RAM code: app.ld), the newest at undo_top; undo_back of the newest
  * are undone (each then holds the track as it was after it: its redo). A copy is one swap, so undo and redo are the
@@ -1691,6 +1693,25 @@ static int mom_keep(int lfo, int fx)
     mom.n = (uint8_t)k;
     return (int)i;
 }
+static void undo_snap(track_t *t, uint32_t what)
+{
+    uint32_t i = trk_index(t), j;
+    undo_push(what);
+    undo.trk = (uint8_t)(i + 1u);
+    undo.what = (uint8_t)what;
+    undo.eng = t->eng_req;
+    undo.preset = t->preset;
+    undo.user = t->user;
+    for (j = 0; j < P_COUNT; j++)
+        undo.p[j] = (int8_t)t->p[j];
+    memcpy(undo.step, t->step, sizeof undo.step);
+    fm6_pack(fm6_patch[i], undo.fm6);
+    undo.fm6_slot = fm6_slot[i];
+    if (what & UNDO_KIT)
+        memcpy(undo.dx, dx_kit, sizeof undo.dx);
+    undo.pid = trk_pid[i];
+    motion_snapshot_track(t, &undo.motion_backup);
+}
 static void load_begin(track_t *t, uint32_t what)
 {
     uint32_t i = trk_index(t);
@@ -1710,20 +1731,7 @@ static void load_begin(track_t *t, uint32_t what)
         load_motion_hold(t, what);
         return;
     }
-    undo_push(what);
-    undo.trk = (uint8_t)(i + 1u);
-    undo.what = (uint8_t)what;
-    undo.eng = t->eng_req;
-    undo.preset = t->preset;
-    undo.user = t->user;
-    memcpy(undo.p, t->p, sizeof undo.p);
-    memcpy(undo.step, t->step, sizeof undo.step);
-    memcpy(undo.fm6, fm6_patch[i], FP_SIZE);
-    undo.fm6_slot = fm6_slot[i];
-    if (what & UNDO_KIT)
-        memcpy(undo.dx, dx_kit, sizeof undo.dx);
-    undo.pid = trk_pid[i];
-    motion_snapshot_track(t, &undo.motion_backup);
+    undo_snap(t, what);
     load_motion_hold(t, what);
 }
 
@@ -1771,18 +1779,7 @@ static void motion_undo_take(track_t *t, uint32_t tag)
         return;
     }
     undo_mot_tag = tag;
-    undo_push(UNDO_MOT);
-    undo.trk = (uint8_t)(i + 1u);
-    undo.what = UNDO_MOT;
-    undo.eng = t->eng_req;
-    undo.preset = t->preset;
-    undo.user = t->user;
-    memcpy(undo.p, t->p, sizeof undo.p);
-    memcpy(undo.step, t->step, sizeof undo.step);
-    memcpy(undo.fm6, fm6_patch[i], FP_SIZE);
-    undo.fm6_slot = fm6_slot[i];
-    undo.pid = trk_pid[i];
-    motion_snapshot_track(t, &undo.motion_backup);
+    undo_snap(t, UNDO_MOT);
     undo.keep = 0;
 }
 static void motion_undo_done(track_t *t)
@@ -1797,12 +1794,24 @@ static void motion_undo_done(track_t *t)
  * MUTE) stays: no load changes it. Swapped again, the track is back: one copy is its undo and its redo.
  * (Skiff phase 5) a copy of the steps or the motion undoes only on the pattern it was taken on (the track's steps are
  * kept as that pattern: another one's would go into this one). 0: nothing changed (AUTOMATION FULL, OTHER PATTERN) */
+static void pat_num(char *b, uint32_t id);
 static void undo_other_pattern(uint32_t pid)      /* a copy of pattern pid's steps, the track on another one */
 {
-    char b[24] = "UNDO NEEDS PATTERN 00";             /* ((Skiff U4) which one: its number) */
-    b[19] = (char)('0' + (pid + 1u) / 10u % 10u);
-    b[20] = (char)('0' + (pid + 1u) % 10u);
+    char b[24];                                       /* ((Skiff U4) which one: its number) */
+    str_cpy(b, "UNDO NEEDS PATTERN ", sizeof b);
+    pat_num(b + 19, pid);
     ui_message(b);
+}
+/* Swap the byte representations directly. The lists alone would need another full pattern
+ * on the stack, and steps are 13 bytes so neither side needs word alignment. */
+static void undo_exchange(void *a, void *b, uint32_t n)
+{
+    uint8_t *x = a, *y = b;
+    while (n--) {
+        uint8_t v = *x;
+        *x++ = *y;
+        *y++ = v;
+    }
 }
 static int undo_swap(undo_t *c)
 {
@@ -1810,11 +1819,8 @@ static int undo_swap(undo_t *c)
     uint32_t i;
     motion_store_t current_motion;
     if (c->what & UNDO_LISTS) {                   /* ((2.5, 3A) CLEAR SONG's: the lists back; the tracks as they are) */
-        uint8_t l[sizeof lists];
         fm1_irq_off();
-        memcpy(l, &lists, sizeof lists);
-        memcpy(&lists, c->step, sizeof lists);
-        memcpy(c->step, l, sizeof lists);
+        undo_exchange(&lists, c->step, sizeof lists);
         fm1_irq_on();
         c->keep = 0;
         return 1;
@@ -1844,7 +1850,7 @@ static int undo_swap(undo_t *c)
             if (!param_kept(i)) {
                 int16_t v = t->p[i];
                 t->p[i] = c->p[i];
-                c->p[i] = v;
+                c->p[i] = (int8_t)v;
             }
     }
     if (c->what & UNDO_PAT) {
@@ -1852,30 +1858,23 @@ static int undo_swap(undo_t *c)
             uint32_t k = i <= P_SGATE ? i : P_DIR;
             int16_t v = t->p[k];
             t->p[k] = c->p[k];
-            c->p[k] = v;
+            c->p[k] = (int8_t)v;
         }
-        for (i = 0; i < NSTEP; i++) {
-            step_t s = t->step[i];
-            t->step[i] = c->step[i];
-            c->step[i] = s;
-        }
+        undo_exchange(t->step, c->step, sizeof t->step);
     }
     if (c->what & UNDO_KIT) {                     /* (phase 7) INIT on DRUM-X: the project's kit as it was */
-        dx_lane_t k[DV_NLANE];
-        memcpy(k, dx_kit, sizeof k);
-        memcpy(dx_kit, c->dx, sizeof k);
-        memcpy(c->dx, k, sizeof k);
+        undo_exchange(dx_kit, c->dx, sizeof c->dx);
     }
     fm1_irq_on();
     if (c->what & UNDO_SOUND) {                   /* FM6: the track's patch as it was (edited, a project's, a
                                                    * converted DIGITAL sound), not a factory one */
         uint32_t tr = trk_index(t);
         uint8_t v[FP_SIZE + 1u], sl = fm6_slot[tr];
-        memcpy(v, fm6_patch[tr], FP_SIZE);
-        fm6_set_patch(tr, c->fm6);
+        fm6_unpack(c->fm6, v);
+        fm6_pack(fm6_patch[tr], c->fm6);
+        fm6_set_patch(tr, v);
         fm6_slot[tr] = c->fm6_slot;               /* (fm6_poll: the patch stays) */
         fm6_own_ok &= (uint8_t)~(1u << tr);
-        memcpy(c->fm6, v, FP_SIZE);
         c->fm6_slot = sl;
     }
     c->keep = 0;                                  /* the next load copies the track as it is now */
@@ -2551,7 +2550,7 @@ static const char *bank_act_name(void)
         pat_num(b + 6, ui.bslot % NPAT);
     } else {
         fmt_int(b + 6, (int32_t)pool_unused());
-        str_cpy(b + str_len(b), " UNUSED", sizeof b - str_len(b));
+        str_cat(b, " UNUSED", sizeof b);
     }
     return b;
 }

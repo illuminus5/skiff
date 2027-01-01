@@ -32,8 +32,8 @@ static const int8_t IMA_IDX[8] = {-1, -1, -1, -1, 2, 4, 6, 8};
 /* 2^(i/192), Q16: pitch ratios in 1/16 semitones, d16 >= -3072 (16 octaves down) */
 static uint32_t pow2_q16(int32_t d16)
 {
-    uint32_t u = (uint32_t)(d16 + 192 * 16), oct = u / 192u;     /* no loop for negative d16 */
-    uint32_t r = pitch_inc(1600 + u % 192u) / (pitch_inc(1600) >> 16);   /* 2^(d/192) via the pitch table */
+    uint32_t u = (uint32_t)(d16 + 192 * 16), oct = (u * 21846u) >> 22;   /* u / 192 */
+    uint32_t r = pitch_inc(1600u + u - oct * 192u) / (pitch_inc(1600) >> 16);   /* 2^(d/192) via the pitch table */
     return oct >= 16u ? r << (oct - 16u) : r >> (16u - oct);
 }
 
@@ -122,8 +122,10 @@ static void smp_user_scan(uint32_t k)
             z->off += base;
         }
     }
+    memset(usr_zone[k], 0, sizeof usr_zone[k]);
+    if (nz)
+        memcpy(usr_zone[k], zt, nz * sizeof zt[0]);
     for (i = 0; i < 16u; i++) {
-        usr_zone[k][i] = i < nz ? zt[i] : (smp_zone_t){0};
         usr_mix[k][SMX_LVL][i] = 127;               /* ((#21) every sound as uploaded, then the stored: smx_load) */
         usr_mix[k][SMX_REV][i] = usr_mix[k][SMX_DLY][i] = 0;
     }
@@ -156,9 +158,10 @@ static void smp_sine(int32_t *out, uint32_t n, const vmod_t *m, int32_t d16, int
 static void smp_user_name(uint32_t k, char *nm)
 {
     const smp_user_hdr_t *h = (const smp_user_hdr_t *)smp_user_xip(k);
-    uint32_t j;
-    for (j = 0; j < 9u; j++)
-        nm[j] = j < 8u && usr_nz[k % SMP_USER_SLOTS] && h->name[j] >= 32 && h->name[j] < 127 ? h->name[j] : 0;
+    uint32_t j, ok = usr_nz[k % SMP_USER_SLOTS];
+    for (j = 0; j < 8u; j++)
+        nm[j] = ok && h->name[j] >= 32 && h->name[j] < 127 ? h->name[j] : 0;
+    nm[8] = 0;
 }
 /* SET / SRC si (0..SMP_NALL - 1) has no sample data: an empty or invalid user slot, a built-in set without data */
 static int smp_set_missing(uint32_t si)
@@ -266,7 +269,7 @@ static void sample_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, cons
     int32_t d16 = clamp(m->pitch16 + p[P_E1] * 16 - z->root16, -1536, 576);   /* <= 3 octaves up: bounded decode load */
     uint32_t r = pow2_q16(d16), stepq = (r >> 8) * (z->rate >> 8);   /* Q16 samples per output */
     int32_t bits = p[P_E2], lp = 4000 + ((clamp((p[P_E4] << 8) + m->cutoff, 0, 127 << 8) * 28767) >> 15);
-    int32_t drv = p[P_E6], sh = bits / 10;
+    int32_t drv = p[P_E6], sh = bits > 0 ? (int32_t)(((uint32_t)bits * 6554u) >> 16) : 0;
     if (v->s[6] == 2) {                               /* no sample data: the sine at the note's pitch + TUNE */
         smp_sine(out, n, m, p[P_E1] * 16, lp, &v->ph[0], &v->s[7]);
         return;
@@ -296,7 +299,7 @@ static void sample_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, cons
         }
         s = v->s[2] + (((v->s[3] - v->s[2]) * (int32_t)(frac >> 1)) >> 15);
         if (sh)                                       /* BITS: 0 = clean, up to 12 bits removed */
-            s = (s >> sh) << sh;
+            s &= -(1 << sh);
         if (drv)
             s = softclip(s + (((s >> 2) * (drv * 150)) >> 11));   /* = s * drv * 600 / 32768, no overflow */
         v->s[7] += mulq15(s - v->s[7], lp);           /* gentle tone control (CUT) */

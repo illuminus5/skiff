@@ -71,21 +71,29 @@ static volatile uint32_t perf_act;    /* ISR: .. running (a 1/16 one from its st
 static uint32_t perf_ord[PF_N], perf_seq;   /* press order: the last pressed buffer effect plays */
 
 /* the ZDF state-variable filter at cutoff index i (30 Hz * 2^(i / 7), 0..63: up to 15.4 kHz), k = 1:
- * a1 a2 a3 in Q14 (tools: g = tan(pi fc / fs), a1 = 1 / (1 + g (g + k)), a2 = g a1, a3 = g a2) */
-static const int16_t PF_SVF[64][3] = {
-    {16349, 35, 0}, {16345, 39, 0}, {16341, 43, 0}, {16337, 47, 0}, {16332, 52, 0}, {16327, 57, 0}, {16321, 63, 0},
-    {16314, 70, 0}, {16307, 77, 0}, {16299, 85, 0}, {16290, 94, 1}, {16280, 103, 1}, {16269, 114, 1},
-    {16257, 126, 1}, {16244, 139, 1}, {16229, 153, 1}, {16213, 169, 2}, {16196, 186, 2}, {16176, 205, 3},
-    {16154, 227, 3}, {16130, 250, 4}, {16104, 275, 5}, {16075, 303, 6}, {16043, 334, 7}, {16007, 368, 8},
-    {15968, 406, 10}, {15925, 447, 13}, {15877, 492, 15}, {15824, 541, 19}, {15766, 596, 22}, {15702, 655, 27},
-    {15631, 720, 33}, {15553, 791, 40}, {15467, 869, 49}, {15372, 953, 59}, {15267, 1046, 72}, {15151, 1146, 87},
-    {15024, 1255, 105}, {14883, 1374, 127}, {14729, 1502, 153}, {14559, 1640, 185}, {14372, 1790, 223},
-    {14166, 1950, 268}, {13940, 2121, 323}, {13692, 2304, 388}, {13420, 2499, 465}, {13122, 2704, 557},
-    {12797, 2921, 667}, {12441, 3147, 796}, {12053, 3382, 949}, {11631, 3624, 1129}, {11173, 3870, 1341},
-    {10677, 4119, 1589}, {10140, 4365, 1879}, {9562, 4605, 2218}, {8940, 4832, 2612}, {8274, 5040, 3070},
-    {7563, 5219, 3602}, {6807, 5359, 4219}, {6006, 5444, 4934}, {5163, 5456, 5766}, {4282, 5369, 6733},
-    {3372, 5149, 7863}, {2449, 4745, 9190},
+ * a2 (bits 0..13) | ((a1 + a2 + a3 - 16384 + 1) << 14), a3 in Q14; a1 = 16384 + err - a2 - a3 (bit-exact) */
+static const uint16_t PF_SVF[64][2] = {
+    {16419, 0}, {16423, 0}, {16427, 0}, {16431, 0}, {16436, 0}, {16441, 0}, {16447, 0}, {16454, 0},
+    {16461, 0}, {16469, 0}, {32862, 1}, {16487, 1}, {16498, 1}, {16510, 1}, {16523, 1}, {153, 1},
+    {16553, 2}, {16570, 2}, {16589, 3}, {16611, 3}, {16634, 4}, {16659, 5}, {16687, 6}, {16718, 7},
+    {368, 8}, {16790, 10}, {33215, 13}, {16876, 15}, {16925, 19}, {16980, 22}, {17039, 27}, {17104, 33},
+    {17175, 40}, {33637, 49}, {17337, 59}, {33814, 72}, {17530, 87}, {17639, 105}, {17758, 127}, {17886, 153},
+    {18024, 185}, {34558, 223}, {18334, 268}, {18505, 323}, {18688, 388}, {18883, 465}, {2704, 557}, {35689, 667},
+    {19531, 796}, {19766, 949}, {20008, 1129}, {20254, 1341}, {36887, 1589}, {20749, 1879}, {37373, 2218}, {21216, 2612},
+    {21424, 3070}, {21603, 3602}, {38127, 4219}, {21828, 4934}, {38224, 5766}, {21753, 6733}, {21533, 7863}, {21129, 9190},
 };
+static inline void pf_svf_interp(int16_t *dst, int32_t c)
+{
+    int32_t i = c >> 8, f = c & 255, n = i < 63 ? i + 1 : 63;
+    uint32_t p0 = PF_SVF[i][0], p1 = PF_SVF[n][0];
+    int32_t a20 = (int32_t)(p0 & 0x3FFFu), a30 = (int32_t)PF_SVF[i][1];
+    int32_t a10 = 16384 + (int32_t)(p0 >> 14) - 1 - a20 - a30;
+    int32_t a21 = (int32_t)(p1 & 0x3FFFu), a31 = (int32_t)PF_SVF[n][1];
+    int32_t a11 = 16384 + (int32_t)(p1 >> 14) - 1 - a21 - a31;
+    dst[0] = (int16_t)(a10 + (((a11 - a10) * f) >> 8));
+    dst[1] = (int16_t)(a20 + (((a21 - a20) * f) >> 8));
+    dst[2] = (int16_t)(a30 + (((a31 - a30) * f) >> 8));
+}
 
 static struct {
     uint32_t ph, P, split;             /* samples since play; the 1/16; this block: where a 1/16 starts */
@@ -115,7 +123,18 @@ static struct {
     int32_t dd, dfb;                   /* DUB: the share of the dry mix sent, Q15; the delay's feedback (0: the song's) */
     int32_t vl[2], ck;                 /* VINYL: the low-pass, the crackle's pop */
     uint32_t seed;                     /* .. its random */
-} pf = {.src = PF_N, .next = PF_N, .lc = PF_TOP, .mg = {[0 ... NTRK - 1] = 32768}, .gg = 32768};
+} pf;                                  /* in .bss: lazily initialized on the first perf_begin() */
+static uint8_t pf_ready;
+static __attribute__((noinline)) void perf_lazy_init(void)
+{
+    uint32_t k;
+    pf.src = pf.next = PF_N;
+    pf.lc = PF_TOP;
+    pf.gg = 32768;
+    for (k = 0; k < NTRK; k++)
+        pf.mg[k] = 32768;
+    pf_ready = 1;
+}
 
 /* the loop length of a REPEAT / REVERSE (1/8) at the tempo, 44.1 kHz samples; 0 = not one */
 static const uint8_t PF_DEN[PF_REV + 1] = {2, 4, 8, 2};
@@ -252,20 +271,22 @@ static void perf_buf_select(uint32_t e)
 }
 
 /* each block, after the keys (seq.c) and before the parts: what runs, the 1/16, the filters, the mutes.
- * Returns 1 when a stage has something to do */
-static __attribute__((noinline)) AUDIO_RAM int perf_begin(uint32_t n)
+ * Returns 1 when a stage has something to do (XIP: runs once per block) */
+static __attribute__((noinline)) int perf_begin(uint32_t n)
 {
-    uint32_t held = perf_kill ? 0u : (perf_held | perf_latched | (uint32_t)perf_cut << PF_M1 |
-                    (perf_solo ? (~(uint32_t)perf_solo & ((1u << NTRK) - 1u)) << PF_M1 : 0u)) & AUDIO_FAR(perf_avail)();
-    uint32_t q, k, ph0, bnd;
+    uint32_t held, q, ph0, bnd;
     int32_t m;
+    if (!pf_ready)
+        perf_lazy_init();
+    held = perf_kill ? 0u : (perf_held | perf_latched | (uint32_t)perf_cut << PF_M1 |
+           (perf_solo ? (~(uint32_t)perf_solo & ((1u << NTRK) - 1u)) << PF_M1 : 0u)) & perf_avail();
     if (!held && !pf.busy && !(perf_k[0] | perf_k[1] | perf_k[2])) {   /* idle: the clock only */
         pf.ph += n;
         pf.sync = 0;
         perf_act = 0;
         return 0;
     }
-    pf.P = AUDIO_FAR(beat_samples)() >> 2;            /* (Skiff: this code in RAM, those calls to XIP: AUDIO_FAR) */
+    pf.P = beat_samples() >> 2;
     if (pf.sync) {
         pf.ph = 0;
         pf.sync = 0;
@@ -307,11 +328,8 @@ static __attribute__((noinline)) AUDIO_RAM int perf_begin(uint32_t n)
             ht = m * (PF_TOP - PF_LOW) / 100;
         pf.lc += clamp(lt - pf.lc, -192, 192);      /* ~45 ms over the range */
         pf.hc += clamp(ht - pf.hc, -192, 192);
-        for (k = 0; k < 3u; k++) {                  /* the coefficients, between two table rows */
-            int32_t i = pf.lc >> 8, f = pf.lc & 255, j = pf.hc >> 8, g = pf.hc & 255;
-            pf.lk[k] = (int16_t)(PF_SVF[i][k] + (((PF_SVF[i < 63 ? i + 1 : 63][k] - PF_SVF[i][k]) * f) >> 8));
-            pf.hk[k] = (int16_t)(PF_SVF[j][k] + (((PF_SVF[j < 63 ? j + 1 : 63][k] - PF_SVF[j][k]) * g) >> 8));
-        }
+        pf_svf_interp(pf.lk, pf.lc);
+        pf_svf_interp(pf.hk, pf.hc);
     }
     pf.mute = (uint8_t)(held >> PF_M1);             /* ((2.0) the cuts held; a MUTE and a ramp back: fx.c mix_part, */
     pf.busy = 1;                                    /* not this layer's: busy no longer for them) */
@@ -348,10 +366,11 @@ static __attribute__((noinline)) AUDIO_RAM void perf_dub(const int32_t *ml, cons
  * DUB is heard with the delay's MIX at 0 too) */
 static void perf_dub_dly(int32_t *fb, int32_t *mix)
 {
+    int32_t m = (pf.dfb * 3) >> 2;
     if (*fb < pf.dfb)
         *fb = pf.dfb;
-    if (*mix < pf.dfb * 3 / 4)
-        *mix = pf.dfb * 3 / 4;
+    if (*mix < m)
+        *mix = m;
 }
 
 /* (2.5) THROW and DUB into a stereo delay (a stereo MODE, fx.c; se its right send): as perf_pre and perf_dub, the left mix
@@ -361,21 +380,28 @@ static __attribute__((noinline)) void perf_pre_st(const int32_t *ml, const int32
                                                   int32_t *sr, uint32_t n)
 {
     uint32_t i;
-    int32_t m = perf_k[2] * 327, t = (pf.act >> PF_DUB) & 1u ? 32768 : 0;
+    int32_t m = perf_k[2] * 327, t = (pf.act >> PF_DUB) & 1u ? 32768 : 0, td = pf.td;
     for (i = 0; i < n; i++) {
-        pf.td += clamp(m - pf.td, -SL_SLOPE, SL_SLOPE);
-        if (pf.td) {
-            sd[i] += mulq16(ml[i], (uint32_t)pf.td << 1);
-            se[i] += mulq16(mr[i], (uint32_t)pf.td << 1);
-            sr[i] += mulq16((ml[i] + mr[i]) >> 1, (uint32_t)pf.td << 1);
+        td += clamp(m - td, -SL_SLOPE, SL_SLOPE);
+        if (td) {
+            uint32_t g = (uint32_t)td << 1;
+            sd[i] += mulq16(ml[i], g);
+            se[i] += mulq16(mr[i], g);
+            sr[i] += mulq16((ml[i] + mr[i]) >> 1, g);
         }
     }
-    if (pf.dd || ((pf.act >> PF_DUB) & 1u))
+    pf.td = td;
+    if (pf.dd || t) {
+        int32_t dd = pf.dd;
         for (i = 0; i < n; i++) {
-            pf.dd += clamp(t - pf.dd, -SL_SLOPE, SL_SLOPE);
-            sd[i] += mulq16(ml[i], (uint32_t)pf.dd << 1);
-            se[i] += mulq16(mr[i], (uint32_t)pf.dd << 1);
+            uint32_t g;
+            dd += clamp(t - dd, -SL_SLOPE, SL_SLOPE);
+            g = (uint32_t)dd << 1;
+            sd[i] += mulq16(ml[i], g);
+            se[i] += mulq16(mr[i], g);
         }
+        pf.dd = dd;
+    }
 }
 
 /* before the buses: THROW (KNOB 3) adds the dry mix to the delay and reverb sends ((2.5) se: a stereo delay's right
@@ -415,7 +441,7 @@ static inline void pb_put(uint32_t f, int32_t l, int32_t r)
     p[1] = (int16_t)clamp(r, -32768, 32767);
 }
 /* sample s of the frames recorded from 0 (n of them): between two frames on an odd one */
-static inline void pb_at(uint32_t s, uint32_t n, int32_t *l, int32_t *r)
+static __attribute__((noinline)) AUDIO_RAM void pb_at(uint32_t s, uint32_t n, int32_t *l, int32_t *r)
 {
     uint32_t f = s >> 1 < n ? s >> 1 : n - 1u;    /* (an odd loop's last sample: the frame before) */
     const int16_t *p = &sl_buf[0][0] + 2u * (f & (PB_FRAMES - 1u));
@@ -554,7 +580,10 @@ static __attribute__((noinline)) AUDIO_RAM void perf_mdl(int32_t l, int32_t r, i
         pf.ck = (int32_t)(pf.seed << 11) >> 20;
     *yl = (pf.vl[0] + pf.ck) << 1;
     *yr = (pf.vl[1] + pf.ck) << 1;
-    pf.ck = pf.ck * 3 / 4;                          /* .. dying in a few samples */
+    {
+        int32_t v = pf.ck * 3;
+        pf.ck = (v + ((v >> 31) & 3)) >> 2;         /* .. dying in a few samples */
+    }
 }
 
 /* (Skiff phase 9) GATE (B4): the mix chopped on the 1/16s, open their first half, shut the second (2.9 ms edges);
@@ -657,13 +686,69 @@ static inline void perf_buf(int32_t *pl, int32_t *pr)
     }
 }
 
-/* one channel of a state-variable filter (k = 1): x in Q15 >> 2 */
-static inline int32_t pf_svf(int32_t x, int32_t *z, const int16_t *c, int hp)
+/* one block of a stereo state-variable filter (k = 1) with gain ramp *pa -> t: shared by LPF and HPF */
+static __attribute__((noinline)) AUDIO_RAM void perf_svf_blk(int32_t *bl, int32_t *br, uint32_t n, int32_t *z,
+                                                             const int16_t *k, int32_t *pa, int32_t t, int hp)
 {
-    int32_t v3 = x - z[1], v1 = (c[0] * z[0] + c[1] * v3) >> 14, v2 = z[1] + ((c[1] * z[0] + c[2] * v3) >> 14);
-    z[0] = 2 * v1 - z[0];
-    z[1] = 2 * v2 - z[1];
-    return hp ? x - v1 - v2 : v2;
+    int32_t a = *pa, c0, c1, c2, z0, z1, z2, z3;
+    uint32_t i;
+    if (!(t | a)) {
+        z[0] = z[1] = z[2] = z[3] = 0;
+        return;
+    }
+    c0 = k[0]; c1 = k[1]; c2 = k[2];
+    z0 = z[0]; z1 = z[1]; z2 = z[2]; z3 = z[3];
+    for (i = 0; i < n; i++) {
+        a += clamp(t - a, -SL_SLOPE, SL_SLOPE);
+        if (a) {
+            int32_t l = bl[i], r = br[i], x, v3, v1, v2, fl, fr;
+            x = clamp(l >> 2, -32767, 32767);
+            v3 = x - z1;
+            v1 = (c0 * z0 + c1 * v3) >> 14;
+            v2 = z1 + ((c1 * z0 + c2 * v3) >> 14);
+            z0 = 2 * v1 - z0;
+            z1 = 2 * v2 - z1;
+            fl = (hp ? x - v1 - v2 : v2) << 2;
+            x = clamp(r >> 2, -32767, 32767);
+            v3 = x - z3;
+            v1 = (c0 * z2 + c1 * v3) >> 14;
+            v2 = z3 + ((c1 * z2 + c2 * v3) >> 14);
+            z2 = 2 * v1 - z2;
+            z3 = 2 * v2 - z3;
+            fr = (hp ? x - v1 - v2 : v2) << 2;
+            bl[i] = pf_mix(l, fl, a);
+            br[i] = pf_mix(r, fr, a);
+        } else {
+            z0 = z1 = z2 = z3 = 0;
+        }
+    }
+    z[0] = z0;
+    z[1] = z1;
+    z[2] = z2;
+    z[3] = z3;
+    *pa = a;
+}
+
+static __attribute__((noinline)) AUDIO_RAM void perf_crush_blk(int32_t *bl, int32_t *br, uint32_t n, int32_t ct)
+{
+    uint32_t sh = 4u + (((uint32_t)pf.cc * 7u * 656u) >> 16), hold = sh - 3u, cn = pf.cn, i;
+    int32_t cw = pf.cw, chl = pf.chl, chr = pf.chr, half = 1 << (sh - 1u);
+    for (i = 0; i < n; i++) {
+        cw += clamp(ct - cw, -SL_SLOPE, SL_SLOPE);
+        if (cw) {
+            if (++cn >= hold) {
+                cn = 0;
+                chl = ((bl[i] >> sh) << sh) + half;
+                chr = ((br[i] >> sh) << sh) + half;
+            }
+            bl[i] = pf_mix(bl[i], chl, cw);
+            br[i] = pf_mix(br[i], chr, cw);
+        }
+    }
+    pf.cw = cw;
+    pf.cn = cn;
+    pf.chl = chl;
+    pf.chr = chr;
 }
 
 static __attribute__((noinline)) void perf_switch(uint32_t a) { perf_buf_select(perf_pick(a)); }
@@ -671,64 +756,33 @@ static __attribute__((noinline)) void perf_switch(uint32_t a) { perf_buf_select(
 /* the UI: OCT UP / DN is the buffer effect playing (KNOB 4 is its shimmer, the card says so) */
 static int perf_harm_on(void) { return (PF_HARM >> perf_pick(perf_act)) & 1u; }
 
-/* after the master level: the buffer effect, LPF, HPF, CRUSH on l / r (stereo, Q15) */
+/* after the master level: the buffer effect, LPF, HPF, CRUSH on l / r (stereo, Q15) in sequential block passes */
 static __attribute__((noinline)) AUDIO_RAM void perf_block(int32_t *bl, int32_t *br, uint32_t n)
 {
-    uint32_t i, a = pf.act0, sh, hold;
+    uint32_t i;
     int32_t c = perf_k[1], lt, ht, ct;
+    if (pf.split)
+        AUDIO_FAR(perf_switch)(pf.act0);
+    pf.hfb += clamp(perf_k[3] * HB_FB - pf.hfb, -512, 512);   /* OCT UP / DN's shimmer glides (~40 ms) */
+    if (pf.mode != BM_NONE || pf.split < n) {
+        for (i = 0; i < n; i++) {
+            if (i == pf.split)
+                AUDIO_FAR(perf_switch)(pf.act);
+            if (pf.mode != BM_NONE)
+                perf_buf(&bl[i], &br[i]);
+        }
+    }
+    lt = (pf.act & PF_BIT(PF_LPF)) || perf_k[0] < 0 || pf.lc < PF_TOP ? 32768 : 0;
+    perf_svf_blk(bl, br, n, pf.lz, pf.lk, &pf.la, lt, 0);
+    ht = (pf.act & PF_BIT(PF_HPF)) || perf_k[0] > 0 || pf.hc > 0 ? 32768 : 0;
+    perf_svf_blk(bl, br, n, pf.hz, pf.hk, &pf.ha, ht, 1);
     if (c)
         pf.cc = c;
     ct = c ? 32768 : 0;
-    sh = 4u + (uint32_t)pf.cc * 7u / 100u;
-    hold = sh - 3u;
-    if (pf.split)
-        AUDIO_FAR(perf_switch)(a);
-    pf.hfb += clamp(perf_k[3] * HB_FB - pf.hfb, -512, 512);   /* OCT UP / DN's shimmer glides (~40 ms) */
-    for (i = 0; i < n; i++) {
-        int32_t l = bl[i], r = br[i];
-        if (i == pf.split) {
-            a = pf.act;
-            AUDIO_FAR(perf_switch)(a);
-        }
-        if (pf.mode != BM_NONE)
-            perf_buf(&l, &r);
-        lt = (a & PF_BIT(PF_LPF)) || perf_k[0] < 0 || pf.lc < PF_TOP ? 32768 : 0;
-        pf.la += clamp(lt - pf.la, -SL_SLOPE, SL_SLOPE);
-        if (pf.la) {
-            int32_t fl = pf_svf(clamp(l >> 2, -32767, 32767), &pf.lz[0], pf.lk, 0) << 2;
-            int32_t fr = pf_svf(clamp(r >> 2, -32767, 32767), &pf.lz[2], pf.lk, 0) << 2;
-            l = pf_mix(l, fl, pf.la);
-            r = pf_mix(r, fr, pf.la);
-        } else {
-            pf.lz[0] = pf.lz[1] = pf.lz[2] = pf.lz[3] = 0;
-        }
-        ht = (a & PF_BIT(PF_HPF)) || perf_k[0] > 0 || pf.hc > 0 ? 32768 : 0;
-        pf.ha += clamp(ht - pf.ha, -SL_SLOPE, SL_SLOPE);
-        if (pf.ha) {
-            int32_t fl = pf_svf(clamp(l >> 2, -32767, 32767), &pf.hz[0], pf.hk, 1) << 2;
-            int32_t fr = pf_svf(clamp(r >> 2, -32767, 32767), &pf.hz[2], pf.hk, 1) << 2;
-            l = pf_mix(l, fl, pf.ha);
-            r = pf_mix(r, fr, pf.ha);
-        } else {
-            pf.hz[0] = pf.hz[1] = pf.hz[2] = pf.hz[3] = 0;
-        }
-        {   /* CRUSH: fewer bits, a held sample (KNOB 2) */
-            pf.cw += clamp(ct - pf.cw, -SL_SLOPE, SL_SLOPE);
-            if (pf.cw) {
-                if (++pf.cn >= hold) {
-                    pf.cn = 0;
-                    pf.chl = ((l >> sh) << sh) + (1 << (sh - 1u));
-                    pf.chr = ((r >> sh) << sh) + (1 << (sh - 1u));
-                }
-                l = pf_mix(l, pf.chl, pf.cw);
-                r = pf_mix(r, pf.chr, pf.cw);
-            }
-        }
-        bl[i] = l;
-        br[i] = r;
-    }
+    if (ct || pf.cw)
+        perf_crush_blk(bl, br, n, ct);
     if (((pf.act >> PF_GATE) & 1u) || pf.gg != 32768)
         perf_gate(bl, br, n);
     pf.busy = pf.act || pf.mode != BM_NONE || pf.w || pf.la || pf.ha || pf.cw || pf.td || pf.mute || perf_k[0] ||
-              perf_k[1] || perf_k[2] || pf.gg != 32768 || pf.dd || pf.dfb;
+              perf_k[1] || pf.gg != 32768 || pf.dd || pf.dfb || perf_k[2];
 }

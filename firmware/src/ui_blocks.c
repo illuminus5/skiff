@@ -17,7 +17,7 @@
  * page that edits the pattern, which one: the entry the track is on, the pattern's number, how many entries name it
  * when more than one ("C \xB7 06 \xB7 2x", the mockup's; b: 16 bytes); ((2.0, #44) on a chain: its entries, the
  * part's number: "A-B \xB7 02", the join sheet's). 0: nothing to say */
-static int head_mark(char *b)
+static int head_mark_at(char *b, uint32_t s_at, uint32_t s_n)
 {
     const page_t *pg = cur_page();
     uint32_t k = song.sel % NTRK, id = trk_pat(k), e = bank_cur(k), n = 0, t, j, b0, b1;
@@ -26,12 +26,11 @@ static int head_mark(char *b)
         return 0;
     if (pg->graph == GR_SONG) {
         if (song.playing && lists.song) {          /* ((2.5, the user's 2B) BAR n OF N: where the song is) */
-            uint32_t at, n = song_at(&t, &at);
-            if (n) {
+            if (s_n) {
                 str_cpy(b, "BAR ", 16);
-                fmt_int(b + 4, (int32_t)(at / 192u) + 1);
-                str_cpy(b + str_len(b), " OF ", 16u - str_len(b));
-                fmt_int(b + str_len(b), (int32_t)((n + 191u) / 192u));
+                fmt_int(b + 4, (int32_t)(s_at / 192u) + 1);
+                str_cat(b, " OF ", 16);
+                fmt_int(b + str_len(b), (int32_t)((s_n + 191u) / 192u));
             } else
                 str_cpy(b, lists.song == SONG_ONCE ? "SONG ONCE" : "SONG ON", 16);
         }
@@ -55,11 +54,16 @@ static int head_mark(char *b)
         for (j = 0; j < NENT; j++)
             n += lists.ent[t][j][0] == id + 1u;
     if (n > 1u) {
-        str_cpy(b + str_len(b), " \xB7 ", 16 - str_len(b));
+        str_cat(b, " \xB7 ", 16);
         fmt_int(b + str_len(b), (int32_t)n);
-        str_cpy(b + str_len(b), "x", 16 - str_len(b));
+        str_cat(b, "x", 16);
     }
     return 1;
+}
+static int __attribute__((unused)) head_mark(char *b)
+{
+    uint32_t s_k = 0, s_at = 0, s_n = lists.song && song.playing ? song_at(&s_k, &s_at) : 0u;
+    return head_mark_at(b, s_at, s_n);
 }
 /* (2.2, YouTube) a mark that does not fit, shorter: its count goes ("B \xB7 02 \xB7 2x" -> "B \xB7 02"), then its
  * entry ("02"); 0 when nothing is left to take (it went before: some marks said nothing where they were long) */
@@ -90,20 +94,22 @@ static void draw_head_blocks(void)
 {
     const track_t *t = TSEL;
     uint32_t rec = (song.rec >> song.sel) & 1u ? 2u : song.rec != 0u, id, sig;
-    int msg = ui.msg_t || ui.layer;
-    char pos[12] = "1.1", b[8], pn[16], mk[16];      /* (stopped: PLAY starts from the top) */
-    uint32_t s_k, s_at, s_n = lists.song && song.playing ? song_at(&s_k, &s_at) : 0u;   /* ((2.5, 2B) the song strip) */
+    int msg = ui.msg_t || ui.layer, cnt = seq_counting();
+    char pos[12], b[8], pn[16], mk[16];              /* (stopped: PLAY starts from the top) */
+    uint32_t s_k = 0, s_at = 0, s_n = lists.song && song.playing ? song_at(&s_k, &s_at) : 0u;   /* ((2.5, 2B) the song strip) */
     int32_t x, lx;
     uint16_t ic;
-    int mark = head_mark(mk);                        /* ((Skiff phase 5) SONG ON, the pattern edited) */
+    int mark = head_mark_at(mk, s_at, s_n);          /* ((Skiff phase 5) SONG ON, the pattern edited) */
     project_cur_name(pn);                            /* (HOME's title) */
     if (song.playing) {                              /* (in time: REV, PING, RAND count up too) */
-        fmt_int(pos, (int32_t)(seq_at(t) / 16u) + 1);
-        str_cpy(pos + str_len(pos), ".", 2);
-        fmt_int(pos + str_len(pos), (int32_t)(seq_at(t) % 16u / 4u) + 1);
-    }
+        uint32_t at = seq_at(t);
+        fmt_int(pos, (int32_t)(at / 16u) + 1);
+        str_cat(pos, ".", sizeof pos);
+        fmt_int(pos + str_len(pos), (int32_t)(at % 16u / 4u) + 1);
+    } else
+        str_cpy(pos, "1.1", sizeof pos);
     fmt_int(b, song.g[G_BPM]);
-    if (seq_counting())
+    if (cnt)
         id = ICON_X_PLAY, ic = T_ACCENT;
     else if (rec)
         id = rec == 2u ? ICON_X_REC : ICON_X_REC_O, ic = T_REC;
@@ -122,11 +128,11 @@ static void draw_head_blocks(void)
         return;
     ui.head_sig = sig;
     cv_begin(240, H_HEAD, T_BG);
-    if (ux.crypt && rec && !seq_counting())           /* (Skiff C3) CRYPT: REC a blood drop */
+    if (ux.crypt && rec && !cnt)                      /* (Skiff C3) CRYPT: REC a blood drop */
         cr_drop(8, (H_HEAD - 9) / 2, rec == 2u);
-    else if (ux.neon && rec && !seq_counting())       /* (Skiff N3) NEON: a red light */
+    else if (ux.neon && rec && !cnt)                  /* (Skiff N3) NEON: a red light */
         ne_rec(11, H_HEAD / 2 - 1, rec == 2u);
-    else if (ux.quark && rec && !seq_counting())      /* (Skiff Q2) QUARK: a red nucleus */
+    else if (ux.quark && rec && !cnt)                 /* (Skiff Q2) QUARK: a red nucleus */
         qk_rec(11, H_HEAD / 2 - 1, rec == 2u);
     else
         cv_icon_mid(4, H_HEAD / 2, 16, id, ic, T_BG);
@@ -225,14 +231,6 @@ static void draw_head_blocks(void)
 #define BK_BASE 37                                    /* the value's and the unit's baseline: their ink ends on row 36 */
 #define BK_GAP 3                                      /* the value's ink to the unit's */
 #define BK_GH 3                                       /* the gauge: the tile's last 3 rows */
-
-static int face_has(const aafont_t *f, const char *s)   /* every glyph of s in a sparse face (V, L) */
-{
-    for (; *s; s++)
-        if (glyph_at(f, fold(f, (uint8_t)*s)) < 0)
-            return 0;
-    return 1;
-}
 
 static void draw_column_blocks(uint32_t c, const char *label, const char *val, const char *unit, uint16_t vc,
                                int32_t ratio, uint32_t icon, int hot, int mot, int32_t kid, uint32_t kind)
@@ -352,13 +350,13 @@ static void draw_foot(void);
 static void confirm_backdrop(void)
 {
     __typeof__(ux) keep = ux;
-    uint16_t *c[] = {&ux.surf, &ux.text, &ux.theme, &ux.accent, &ux.mid, &ux.dim, &ux.line, &ux.sel, &ux.tint, &ux.ink,
-                     &ux.rec, &ux.raise, &ux.key, &ux.lane, &ux.grid};
+    uint16_t *p = &ux.surf;
     uint32_t i;
-    for (i = 0; i < sizeof c / sizeof c[0]; i++)
-        *c[i] = ux_mix(*c[i], ux.bg, 70);
-    for (i = 0; i < UI_NTRK; i++)                     /* (every track's colour) */
-        ux.trk[i] = ux_mix(ux.trk[i], ux.bg, 70);
+    _Static_assert(__builtin_offsetof(__typeof__(ux), trk) ==
+                   __builtin_offsetof(__typeof__(ux), surf) + 15u * sizeof(uint16_t),
+                   "confirm_backdrop: ux.surf..ux.trk contiguous");
+    for (i = 0; i < 15u + UI_NTRK; i++)
+        p[i] = ux_mix(p[i], ux.bg, 70);
     ux.gen++;                                         /* (the text ramps: the dimmed ones) */
     cv_vhs = ux.neon;                                 /* ((Skiff N3) NEON: paused, as a tape) */
     draw_frame();

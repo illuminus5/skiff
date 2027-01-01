@@ -13,14 +13,13 @@
 #include <stdint.h>
 #include "fm1_xip.h"
 
+#define RAMFN  __attribute__((section(".ram_text"), noinline))
 #if defined(FELUCCA_LOADER)
 /* (the update loader) all of it runs from RAM, so the helpers may be calls, not a copy in each entry point, and the
  * entry points it never calls go: the staged loader must fit the 7,936 B the stock app leaves for one (SMK37.md,
  * build.py LDR_MAX) */
-#define RAMFN  __attribute__((section(".ram_text"), noinline))
 #define RAMINL static
 #else
-#define RAMFN  __attribute__((section(".ram_text"), noinline, used))
 #define RAMINL static inline __attribute__((always_inline))
 #endif
 
@@ -51,7 +50,7 @@ RAMINL void fl_csync(void) { __asm__ volatile("csync" ::: "memory"); }
 RAMINL void fl_cache_idle(void) { while (!(CACHE_CON & 0x4000u)) ; }
 RAMINL void fl_delay(uint32_t n) { volatile uint32_t i = n; while (i--) ; }
 
-RAMINL void fl_cs(int high)
+static RAMFN void fl_cs(int high)
 {
     PORTD_DIR &= ~1u;
     if (high) PORTD_OUT |= 1u; else PORTD_OUT &= ~1u;
@@ -66,13 +65,13 @@ RAMINL int fl_spi_wait(void)
     SPI0_CON |= 0x4000u;
     return n ? 0 : -1;
 }
-RAMINL void fl_tx(uint8_t b)
+static RAMFN void fl_tx(uint8_t b)
 {
     SPI0_CON |= 8u; SPI0_CON &= ~0x1000u;
     SPI0_BUF = b; fl_spi_wait();
     SPI0_CON &= ~8u;
 }
-RAMINL uint8_t fl_rx(void)
+static RAMFN uint8_t fl_rx(void)
 {
     uint8_t v;
     SPI0_CON |= 8u; SPI0_CON |= 0x1000u;
@@ -81,11 +80,11 @@ RAMINL uint8_t fl_rx(void)
     SPI0_CON &= ~8u;
     return v;
 }
-RAMINL void fl_addr(uint32_t a) { fl_tx((uint8_t)(a >> 16)); fl_tx((uint8_t)(a >> 8)); fl_tx((uint8_t)a); }
-RAMINL uint8_t fl_rdsr(uint8_t cmd) { uint8_t v; fl_cs(0); fl_tx(cmd); v = fl_rx(); fl_cs(1); return v; }
-RAMINL void fl_wren(void) { fl_cs(0); fl_tx(0x06); fl_cs(1); }
+static RAMFN void fl_addr(uint32_t a) { fl_tx((uint8_t)(a >> 16)); fl_tx((uint8_t)(a >> 8)); fl_tx((uint8_t)a); }
+static RAMFN uint8_t fl_rdsr(uint8_t cmd) { uint8_t v; fl_cs(0); fl_tx(cmd); v = fl_rx(); fl_cs(1); return v; }
+static RAMFN void fl_wren(void) { fl_cs(0); fl_tx(0x06); fl_cs(1); }
 
-RAMINL int fl_enter(fl_saved_t *s)
+static RAMFN int fl_enter(fl_saved_t *s)
 {
     uint32_t mode;
     fl_cache_idle();
@@ -103,7 +102,7 @@ RAMINL int fl_enter(fl_saved_t *s)
     fl_csync();
     return 0;
 }
-RAMINL void fl_exit(const fl_saved_t *s)
+static RAMFN void fl_exit(const fl_saved_t *s)
 {
     SPI0_CON = s->spi_con;
     IOMAP_CON0 |= 0x20u;
@@ -123,7 +122,7 @@ RAMINL void fl_inval(uint32_t off, uint32_t len)
         fl_cache_idle();
     }
 }
-RAMINL int fl_wait_ready(uint32_t max_us, uint32_t *took_us)
+static RAMFN int fl_wait_ready(uint32_t max_us, uint32_t *took_us)
 {
     uint32_t t0 = T4_CNT, dt;
     for (;;) {
@@ -131,6 +130,10 @@ RAMINL int fl_wait_ready(uint32_t max_us, uint32_t *took_us)
         if (!(fl_rdsr(0x05) & 1u)) { *took_us = dt; return 0; }
         if (dt > max_us) { *took_us = dt; return -4; }
     }
+}
+static RAMFN int fl_writable(uint32_t off, uint32_t len)
+{
+    return FL_GUARD(off, len);
 }
 
 /* ---- entry points: IRQs OFF, args/buffers in RAM ---- */
@@ -155,10 +158,45 @@ static RAMFN uint32_t fl_status_ram(void)                /* SR1 | SR2 << 8 */
     return v;
 }
 
+#if defined(FELUCCA_LOADER)
+static RAMFN int fl_write_op(uint32_t off, const uint8_t *src, uint32_t n, uint32_t *took_us)
+{
+    fl_saved_t s; int rc; uint32_t i;
+    if (!FL_GUARD(off, n))
+        return -1;
+    if (fl_enter(&s)) return -2;
+    fl_wren();
+    if (!(fl_rdsr(0x05) & 2u)) rc = -3;           /* WEL did not set */
+    else {
+        fl_cs(0); fl_tx(src ? 0x02u : 0x20u); fl_addr(off);
+        if (src)
+            for (i = 0; i < n; i++) fl_tx(src[i]);
+        fl_cs(1);
+        fl_inval(off, n);
+        rc = fl_wait_ready(src ? 10000u : 500000u, took_us);
+    }
+    fl_exit(&s);
+    return rc;
+}
+
+static RAMFN int fl_erase4k_ram(uint32_t off, uint32_t *took_us)
+{
+    if (off & 0xFFFu)
+        return -1;
+    return fl_write_op(off, (const uint8_t *)0, 0x1000u, took_us);
+}
+
+static RAMFN int fl_prog_ram(uint32_t off, const uint8_t *src, uint32_t n, uint32_t *took_us)
+{
+    if (!src || n == 0 || n > 256u || ((off & 0xFFu) + n) > 256u)
+        return -1;                                /* one page, no wrap */
+    return fl_write_op(off, src, n, took_us);
+}
+#else
 static RAMFN int fl_erase4k_ram(uint32_t off, uint32_t *took_us)
 {
     fl_saved_t s; int rc;
-    if (!FL_GUARD(off, 0x1000u) || (off & 0xFFFu))
+    if (!fl_writable(off, 0x1000u) || (off & 0xFFFu))
         return -1;
     if (fl_enter(&s)) return -2;
     fl_wren();
@@ -175,7 +213,7 @@ static RAMFN int fl_erase4k_ram(uint32_t off, uint32_t *took_us)
 static RAMFN int fl_prog_ram(uint32_t off, const uint8_t *src, uint32_t n, uint32_t *took_us)
 {
     fl_saved_t s; int rc; uint32_t i;
-    if (!FL_GUARD(off, n) ||
+    if (!fl_writable(off, n) ||
         n == 0 || n > 256u || ((off & 0xFFu) + n) > 256u) return -1;    /* one page, no wrap */
     if (fl_enter(&s)) return -2;
     fl_wren();
@@ -190,6 +228,7 @@ static RAMFN int fl_prog_ram(uint32_t off, const uint8_t *src, uint32_t n, uint3
     fl_exit(&s);
     return rc;
 }
+#endif
 
 static RAMFN int fl_read_ram(uint32_t off, uint8_t *dst, uint32_t n)   /* 0x0B fast read */
 {

@@ -153,6 +153,12 @@ static inline int32_t slc_dec_next(const slc_src_t *s, slc_dec_t *d)
     return d->pred;
 }
 
+/* out-of-line decoder step for main-loop callers (slc_scan, slc_state_at); ISR keeps slc_dec_next inline */
+static __attribute__((noinline)) int32_t slc_dec_step(const slc_src_t *s, slc_dec_t *d)
+{
+    return slc_dec_next(s, d);
+}
+
 static inline uint32_t slc_gpos(const slc_src_t *s, uint32_t k) { return (k * s->len) >> SLC_GRID_LOG2; }
 /* the user slot of s (0..2), SMP_USER_SLOTS for BREAK / PIANO; its MAN slices in use, 0 = none (BREAK, PIANO: none) */
 static uint32_t slc_slot_of(const slc_src_t *s)
@@ -217,7 +223,7 @@ static void slc_scan(slc_src_t *s, uint32_t len)
     int32_t prev = 0, pkd = 0, pkr = 0, envd = 0, envr = 0, thd, thr;
     slc_dec_at(&d, 0, 0);
     while (pos++ < len) {                               /* pass 1: the largest step and sample */
-        int32_t x = slc_dec_next(s, &d), a = x - prev;
+        int32_t x = slc_dec_step(s, &d), a = x - prev;
         a = a < 0 ? -a : a;
         pkd = a > pkd ? a : pkd;
         a = x < 0 ? -x : x;
@@ -238,7 +244,7 @@ static void slc_scan(slc_src_t *s, uint32_t len)
             int32_t x, a;
             while (k < SLC_GRID && ((k * len) >> SLC_GRID_LOG2) == pos)
                 s->grid[k++] = slc_dec_st(&d);
-            x = slc_dec_next(s, &d);
+            x = slc_dec_step(s, &d);
             a = x - prev;
             a = a < 0 ? -a : a;
             hd = a > hd ? a : hd;
@@ -312,7 +318,7 @@ static uint32_t slc_state_at(const slc_src_t *s, uint32_t pos)
         k++;
     slc_dec_at(&d, slc_gpos(s, k), s->grid[k]);
     while (d.pos < pos)
-        slc_dec_next(s, &d);
+        slc_dec_step(s, &d);
     return slc_dec_st(&d);
 }
 
@@ -484,17 +490,19 @@ static void slice_note_on(track_t *t, voice_t *v)
 static void slc_fill(const slc_src_t *s, int16_t *rb, uint32_t ws, uint32_t n, uint32_t a, uint32_t sa)
 {
     slc_dec_t d;
-    uint32_t k = (ws << SLC_GRID_LOG2) / s->len, i;
+    uint32_t k = (ws << SLC_GRID_LOG2) / s->len, end = ws + n;
     while (k + 1u < SLC_GRID && slc_gpos(s, k + 1u) <= ws)
         k++;
     if (a <= ws && a > slc_gpos(s, k))
         slc_dec_at(&d, a, sa);
     else
         slc_dec_at(&d, slc_gpos(s, k), s->grid[k]);
-    while (d.pos < ws)
-        slc_dec_next(s, &d);
-    for (i = 0; i < n; i++)
-        rb[i] = (int16_t)slc_dec_next(s, &d);
+    while (d.pos < end) {
+        uint32_t p = d.pos;
+        int32_t x = slc_dec_next(s, &d);
+        if (p >= ws)
+            rb[p - ws] = (int16_t)x;
+    }
 }
 
 /* LOOP: back to the slice's start; its end again too (MAN: a JOIN / move meanwhile changed it). Out of line: once
@@ -517,7 +525,7 @@ static inline int slc_fwd(const slc_src_t *s, voice_t *v, slc_dec_t *d, int loop
     *x = slc_dec_next(s, d);
     return 1;
 }
-static inline int slc_rev(const slc_src_t *s, voice_t *v, int16_t *rb, int loop, int32_t *x)
+static __attribute__((noinline)) int slc_rev(const slc_src_t *s, voice_t *v, int16_t *rb, int loop, int32_t *x)
 {
     uint32_t q = v->ph[0], ws = (uint32_t)v->s[0], a, b, st;
     if (q <= v->ph[2]) {
@@ -541,6 +549,19 @@ static inline int slc_rev(const slc_src_t *s, voice_t *v, int16_t *rb, int loop,
     return 1;
 }
 
+/* cold priming of a newly started slice (once per note-on, out of slice_render's hot path) */
+static __attribute__((noinline)) int slc_prime(const slc_src_t *s, voice_t *v, slc_dec_t *d, int16_t *rb, uint32_t rev)
+{
+    int32_t x;
+    if (!(rev ? slc_rev(s, v, rb, 0, &x) : slc_fwd(s, v, d, 0, &x))) {
+        v->active = 0;
+        return 0;
+    }
+    v->s[3] = x;
+    v->s[6] = 1;
+    return 1;
+}
+
 /* the ADSR (ONE: no release), DECAY, the fade at the slice end */
 static int32_t slice_amp(track_t *t, voice_t *v, int32_t adsr)
 {
@@ -559,11 +580,15 @@ static void slice_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const
 {
     const int16_t *p = t->p;
     uint32_t pk = (uint32_t)v->s[4], i, frac = v->ph[1], rev = (pk >> 7) & 1u, stepq, rem;
-    int32_t lp = 4000 + ((clamp((p[P_E7] << 8) + m->cutoff, 0, 127 << 8) * 28767) >> 15), x;
+    int32_t lp = 4000 + ((clamp((p[P_E7] << 8) + m->cutoff, 0, 127 << 8) * 28767) >> 15);
     int loop = p[P_E4] == SLC_LOOP && v->gate;
     const slc_src_t *s = v->s[6] == 2 || (pk & 7u) == SLC_SINE ? 0 : slc_get(pk & 7u);
-    int16_t *rb = slc_rb(t, v);
+    int16_t *rb;
     slc_dec_t d;
+    uint32_t pos, seg;
+    int32_t pred, idx, s2, s3, s7;
+    const slc_seg_t *g;
+    const uint8_t *gdata;
     if ((pk & 7u) == SLC_SINE && v->s[6] != 2) {        /* no material: the sine at the key's pitch + PTCH */
         smp_sine(out, n, m, p[P_E3] * 16, lp, &v->ph[0], &v->s[7]);
         return;
@@ -572,47 +597,97 @@ static void slice_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const
         v->active = 0;
         return;
     }
+    rb = rev ? slc_rb(t, v) : 0;
     stepq = (pow2_q16(clamp(m->pitch16 - v->pitch_cur + p[P_E3] * 16, -1536, 576)) >> 8) * (s->rate >> 8);
     d.pos = v->ph[0];
     d.pred = v->s[0];
     d.idx = v->s[1];
     d.seg = (pk >> 3) & 15u;
-    if (!v->s[6]) {                                     /* prime the interpolator */
-        if (!(rev ? slc_rev(s, v, rb, 0, &x) : slc_fwd(s, v, &d, 0, &x))) {
-            v->active = 0;
-            return;
-        }
-        v->s[3] = x;
-        v->s[6] = 1;
-    }
-    rem = rev ? v->ph[0] - v->ph[2] : v->ph[2] - d.pos;
+    if (!v->s[6] && !slc_prime(s, v, &d, rb, rev))      /* prime the interpolator */
+        return;
+    pos = d.pos;
+    pred = d.pred;
+    idx = d.idx;
+    seg = d.seg;
+    g = &s->seg[seg];
+    gdata = SMP_DATA + g->off;
+    s2 = v->s[2];
+    s3 = v->s[3];
+    s7 = v->s[7];
+    rem = rev ? v->ph[0] - v->ph[2] : v->ph[2] - pos;
     if (v->s[6] == 1 && !loop && rem < ((stepq * 3u * n) >> 16))
         v->s[6] = 3;                                    /* the next block fades to 0 (slice_amp) */
     for (i = 0; i < n; i++) {
         int32_t y;
         frac += stepq;
         while (frac >= 65536u) {
+            int32_t x;
             frac -= 65536u;
-            v->s[2] = v->s[3];
-            if (!(rev ? slc_rev(s, v, rb, loop, &x) : slc_fwd(s, v, &d, loop, &x))) {
-                v->s[6] = 2;                            /* the slice ended */
-                v->s[3] = 0;
-                break;
+            s2 = s3;
+            if (rev) {
+                if (!slc_rev(s, v, rb, loop, &x)) {
+                    v->s[6] = 2;                        /* the slice ended */
+                    s3 = 0;
+                    break;
+                }
+            } else {
+                uint32_t rel, b, code;
+                int32_t step, vd;
+                if (pos >= v->ph[2]) {
+                    if (!loop) {
+                        v->s[6] = 2;                    /* the slice ended */
+                        s3 = 0;
+                        break;
+                    }
+                    slc_loop_fwd(s, v, &d);
+                    pos = d.pos;
+                    pred = d.pred;
+                    idx = d.idx;
+                    seg = d.seg;
+                    g = &s->seg[seg];
+                    gdata = SMP_DATA + g->off;
+                }
+                rel = pos - g->at;
+                if (rel >= g->n && seg + 1u < s->nseg) {
+                    seg++;
+                    g++;
+                    gdata = SMP_DATA + g->off;
+                    rel = pos - g->at;
+                    pred = 0;
+                    idx = 0;
+                }
+                b = gdata[rel >> 1];
+                code = (rel & 1u) ? (b >> 4) : (b & 15u);
+                step = IMA_STEP[idx];
+                vd = step >> 3;
+                if (code & 4u)
+                    vd += step;
+                if (code & 2u)
+                    vd += step >> 1;
+                if (code & 1u)
+                    vd += step >> 2;
+                pred = clamp(pred + ((code & 8u) ? -vd : vd), -32768, 32767);
+                idx = clamp(idx + IMA_IDX[code & 7u], 0, 88);
+                pos++;
+                x = pred;
             }
-            v->s[3] = x;
+            s3 = x;
         }
-        y = v->s[2] + (((v->s[3] - v->s[2]) * (int32_t)(frac >> 1)) >> 15);
-        v->s[7] += mulq15(y - v->s[7], lp);             /* TONE */
-        out[i] += voice_amp2(v->s[7], m, i);
+        y = s2 + (((s3 - s2) * (int32_t)(frac >> 1)) >> 15);
+        s7 += mulq15(y - s7, lp);                       /* TONE */
+        out[i] += voice_amp2(s7, m, i);
         if (v->s[6] == 2)
             break;
     }
     v->ph[1] = frac;
+    v->s[2] = s2;
+    v->s[3] = s3;
+    v->s[7] = s7;
     if (!rev) {
-        v->ph[0] = d.pos;
-        v->s[0] = d.pred;
-        v->s[1] = d.idx;
-        v->s[4] = (int32_t)((pk & ~(15u << 3)) | d.seg << 3);
+        v->ph[0] = pos;
+        v->s[0] = pred;
+        v->s[1] = idx;
+        v->s[4] = (int32_t)((pk & ~(15u << 3)) | seg << 3);
     }
 }
 

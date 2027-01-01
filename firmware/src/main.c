@@ -20,7 +20,7 @@ extern uint32_t _pool_start[], _pool_end[], _rt_start[], _rt_end[], _rt_load[], 
 void fm1_timer5_irq(void)
 {
     static uint32_t sub, owed;
-    uint32_t t0 = fm1_ticks(), usb_due = sub % 5u == 0u;
+    uint32_t t0 = fm1_ticks(), usb_due = sub == 0u;
     fm1_timer5_ack();
     mo.now = t0;
     felucca_dbg.timer_irqs++;
@@ -41,10 +41,10 @@ void fm1_timer5_irq(void)
     if (usb_due)
         owed |= 1u;                             /* 2 kHz: all USB SIE traffic lives here */
 #if FELUCCA_UART
-    if (sub % 5u == 2u)
+    if (sub == 2u)
         owed |= 2u;                             /* 2 kHz: <= ~7 bytes per call at 31250 baud */
 #endif
-    if (++sub == 10u)
+    if (++sub == 5u)
         sub = 0;
     if (felucca_dbg.in_audio) {
         felucca_dbg.nested++;
@@ -166,6 +166,20 @@ static void boot_music(void)
     unit_g_adopt = ui_set_rev < 2u;           /* (Skiff U3, R8) the first boot: the session's CLOCK MIDI IN TUNE .. */
     autosave_boot(boot_clean);                /* (1.2) the last session's music, under the splash */
     unit_g_boot();                            /* .. become the unit's; later the unit's are put back over it (ui.c) */
+}
+
+static __attribute__((noinline)) void enter_uboot_mode(const char *msg, uint32_t pre_ms)
+{
+    fm1_audio_stop();
+    scr_wake_now();
+    lcd_fill(0, 0, 240, 240, T_BG);
+    draw_text_box(0, 110, 240, &AF_M, msg, T_THEME, 1);
+    if (pre_ms)
+        fm1_delay_ms(pre_ms);
+    usb_detach();
+    fm1_delay_ms(30);
+    bootguard.pending = 0;                      /* intentional reset: not a failed boot */
+    fm1_enter_uboot();
 }
 
 static void fm1_main(void)
@@ -349,14 +363,7 @@ static void fm1_main(void)
                     ui.force = 1;
                 }
             } else if (fm1_ms - t0 > 5000u) {
-                fm1_audio_stop();
-                scr_wake_now();
-                lcd_fill(0, 0, 240, 240, T_BG);
-                draw_text_box(0, 110, 240, &AF_M, "UPDATE MODE", T_THEME, 1);
-                usb_detach();
-                fm1_delay_ms(30);
-                bootguard.pending = 0;                  /* intentional reset: not a failed boot */
-                fm1_enter_uboot();
+                enter_uboot_mode("UPDATE MODE", 0);
             }
         }
 #if FELUCCA_OTA
@@ -372,17 +379,8 @@ static void fm1_main(void)
             ui.force = 1;
         }
 #endif
-        if (usb.uboot_req) {                            /* SysEx F0 22 24 35 7D F7 from the host */
-            fm1_audio_stop();
-            scr_wake_now();
-            lcd_fill(0, 0, 240, 240, T_BG);
-            draw_text_box(0, 110, 240, &AF_M, "UPDATE MODE (USB)", T_THEME, 1);
-            fm1_delay_ms(20);
-            usb_detach();
-            fm1_delay_ms(30);
-            bootguard.pending = 0;
-            fm1_enter_uboot();
-        }
+        if (usb.uboot_req)                              /* SysEx F0 22 24 35 7D F7 from the host */
+            enter_uboot_mode("UPDATE MODE (USB)", 20);
 #if FELUCCA_CDC
         cdc_task();
 #endif

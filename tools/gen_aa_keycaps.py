@@ -126,9 +126,13 @@ def main():
              " 5 fill, 6..15 label */",
              f"#define KC_H {KC_H}", "enum {"]
     lines += [f"    KC_{c},   /* {l} */" for c, l, _, _ in rows]
-    lines += ["    KC_COUNT", "};", "/* kc_t {off, w, label} (src/gfx.c) */", "static const kc_t KC[KC_COUNT] = {"]
+    lines += ["    KC_COUNT", "};", "/* kc_t: {label} in firmware; {off, w, label} in ui_render alignment check (GFX_HOOK_ALIGN) */",
+              "static const kc_t KC[KC_COUNT] = {", "#ifdef GFX_HOOK_ALIGN"]
     lines += [f'    {{{off}, {w}, "{l}"}},' for _, l, off, w in rows]
-    lines += ["};", ar.c_array("KC_DATA", "uint8_t", list(data), fmt="0x{:02x}"), ""]
+    lines += ["#else"]
+    lines += [f'    {{"{l}"}},' for _, l, _, _ in rows]
+    lines += ["#endif", "};", "#ifdef GFX_HOOK_ALIGN",
+              ar.c_array("KC_DATA", "uint8_t", list(data), fmt="0x{:02x}"), "#endif", ""]
     knob_bytes = 0
     for name, r in KNOBS:
         cov, ang = knob_quadrant(r)
@@ -138,9 +142,9 @@ def main():
                   ar.c_array(f"KNOB_{name}_COV", "uint8_t", list(pc), fmt="0x{:02x}"),
                   ar.c_array(f"KNOB_{name}_ANG", "uint8_t", ang), ""]
     out.write_text("\n".join(lines))
-    table = len(rows) * 8
-    print(f"keycaps: {len(rows)} pills, data {len(data)} B + table {table} B; knob arcs {knob_bytes} B "
-          f"= {len(data) + table + knob_bytes} B -> {out}")
+    table = len(rows) * 4
+    print(f"keycaps: {len(rows)} pills, fw table {table} B (host pill data {len(data)} B guarded); knob arcs {knob_bytes} B "
+          f"= {table + knob_bytes} B fw -> {out}")
 
 
 if __name__ == "__main__":

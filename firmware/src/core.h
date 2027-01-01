@@ -22,8 +22,8 @@
 #define C1_NP (FELUCCA_CPU2 ? NPART : 1)   /* the copies of the state a track's render writes that tracks shared before the
                                             * second core (mod.c, eng_formant.c, eng_phys.c): one each with two cores,
                                             * one for all with one, as up to 1.2 */
-#define C1_PI(t) ((uint32_t)((t) - trk) % C1_NP)   /* a track's copy */
-#if FELUCCA_CPU2 && !defined(C1_RUN)              /* (no second core here: the host's tests, the browser; felucca.c and
+#define C1_PI(t) (FELUCCA_CPU2 ? trk_index(t) : 0u)   /* a track's copy */
+#ifndef C1_RUN                                   /* (one-core build, host tests or browser; felucca.c and
                                                   * tests/c1_host.h define their own before this) */
 #define C1_ON() 0                                 /* a second core is answering */
 #define C1_RUN(fn, arg) 0                         /* hand it fn(arg): 1 = taken */
@@ -78,18 +78,20 @@ enum {
     F_SHAPE                           /* (2.5) the FILTR insert's SHAPE: LP (0) .. BP (64) .. HP (127), "30 BP" between */
 };
 
-/* (Skiff 2.0) 16 bytes, its fields in this order (the initializers' too): a unit is one of the few a descriptor names
- * (PD_UNIT_OF; every other unit comes from the format, params.c param_format) */
+/* (Skiff 2.0) packed to 12 bytes on 32-bit targets (3 pointer words), fields in initializer order: a unit is one of
+ * the few a descriptor names (PD_UNIT_OF; every other unit comes from the format, params.c param_format) */
 typedef struct {
     const char *label;
     const char *const *names;   /* F_ENUM */
-    int16_t min, max, def;
-    uint8_t fmt;
-    uint8_t unit;               /* F_INT / F_ENUM optional unit: U_CT, U_ST, U_HZ, 0 none */
+    int8_t min;
+    uint8_t max;
+    int8_t def;
+    uint8_t fmt : 5, unit : 3;  /* F_INT / F_ENUM optional unit: U_CT, U_ST, U_HZ, U_MS, 0 none */
 } param_desc_t;
+_Static_assert(sizeof(param_desc_t) == 3u * sizeof(void *), "param_desc_t packed");
 enum { U_NONE, U_CT, U_ST, U_HZ, U_MS };     /* ((2.5) U_MS: STRUM's; 0 reads OFF) */
-#define PD_UNIT_OF(d) ((d)->unit == U_CT ? "ct" : (d)->unit == U_ST ? "st" : (d)->unit == U_HZ ? "Hz" : \
-                       (d)->unit == U_MS ? "ms" : (const char *)0)
+static const char *const PD_UNITS[5] __attribute__((unused)) = {0, "ct", "st", "Hz", "ms"};
+#define PD_UNIT_OF(d) PD_UNITS[(d)->unit]
 
 enum {                          /* per-track parameters */
     P_LEVEL,
@@ -291,19 +293,21 @@ typedef struct {
     uint8_t note, vel, gate, active;
     uint8_t stage;               /* env: 0 off, 1 attack, 2 decay/sustain, 3 release */
     uint8_t stage2;              /* (Skiff phase 9) ENV 2's (voice.c env2_tick): the same, its release at the gate's end */
-    int32_t env;                 /* Q24 */
-    int32_t env_out;             /* last control-rate amplitude, Q15 */
-    int32_t pitch16, pitch_cur;  /* 1/16 semitone, with glide */
-    int32_t gstep;               /* glide TIME mode: 1/16 st per control tick, 0 = RATE mode */
-    int32_t fine;                /* unison detune: phase increment * (1 + fine / 4096) */
-    uint32_t ph[3];
-    int32_t s[8];                /* engine state (filters, envs) */
-    uint32_t age;
     uint8_t mvel;                /* mod.c: the note-on velocity (before UNISON scaling) and RAND of the note */
     uint8_t side;                /* (1.3) SPREAD: 0 the left of PAN, 1 the right (voice.c voice_start, fx.c mix_spread) */
+    uint16_t env_out;            /* last control-rate amplitude, Q15 */
+    int16_t pitch16, pitch_cur;  /* 1/16 semitone, with glide */
+    int16_t gstep;               /* glide TIME mode: 1/16 st per control tick, 0 = RATE mode */
     int16_t mrnd;
+    int32_t fine;                /* unison detune: phase increment * (1 + fine / 4096) */
+    int32_t env;                 /* Q24 */
     int32_t env2;                /* (Skiff phase 9) ENV 2, Q24: a MOD source only (mod.c MS_ENV2) */
+    uint32_t age;
+    uint32_t ph[3];
+    int32_t s[8];                /* engine state (filters, envs) */
 } voice_t;
+_Static_assert(sizeof(voice_t) == 80u, "voice_t packed");
+
 
 typedef struct {                 /* per-voice control-rate modulation, computed in voice.c */
     uint32_t inc;                /* phase increment of the base pitch */
@@ -479,35 +483,49 @@ typedef struct {
 } chain_config_t;
 
 typedef struct track {
+    /* 4-byte aligned fields */
+    voice_t v[NVOICE];
+    uint32_t lfo_ph;
+    uint32_t lfo_rnd;
+    uint32_t lfo_t;              /* (Skiff) control ticks since its retrigger (the graphs: ui_graph.c lfo_view_at) */
+    uint32_t arp_pos;            /* q8 samples into the current arp step */
+    uint32_t arp_idx;
+    uint32_t arp_off;            /* q8 sample time of its note-off */
+    uint32_t seq_pos;            /* q8 samples into the current step */
+    uint32_t late_at, early_at;  /* (Skiff) the seq_pos the playing step (late) / the next (early) plays at */
+    uint32_t rat_pos;            /* (Skiff) samples since the step played last started, its nudge in: RATCH, FLAM */
+    uint32_t seq_off;
+    int32_t peak;
+    int32_t dist_hp, dist_lp1, dist_lp2;   /* DIST insert state (fx.c) */
+    int32_t dist_dc;                       /* (Skiff phase 9) the DC after HARD's and FOLD's clip (fx.c dist_hard) */
+    uint32_t esync_k[3];         /* (1.3) ATK's step, DEC's and REL's coefficient (Q16) this block (voice.c esync_coef) */
+    /* 2-byte aligned fields */
     int16_t p[P_COUNT];
+    int16_t lfo_val;             /* Q15 */
+    int16_t lfo_fade;            /* Q15 ramp after note-on */
+    int16_t lfo_prev;            /* (1.3) the S&H value of the cycle before (mod.c SLEW glides from it to lfo_rnd's) */
+    int16_t m_rnd;               /* .. its RAND */
+    uint16_t m_env;              /* the amp envelope of voice m_vi, last block (Q15, 0..32768) */
+    uint16_t m_env2;             /* (Skiff phase 9) .. its ENV 2 (Q15, 0..32768; while a MOD slot uses it) */
+    /* 1-byte aligned fields */
+    step_t step[NSTEP];
+    step_t rh_bak;
+    int8_t pe_old[8];            /* P_E0..P_E7 of the sounding engine: the fade renders with these */
     uint8_t engine, preset;      /* engine: what the audio ISR renders */
     uint8_t eng_req;             /* engine the UI asked for (the ISR switches at a block start) */
     uint8_t user;                /* user preset slot + 1 the sound came from (UI), 0 = none */
-    voice_t v[NVOICE];
-    /* LFO */
-    uint32_t lfo_ph;
-    int32_t lfo_val;             /* Q15 */
-    int32_t lfo_fade;            /* Q15 ramp after note-on */
-    uint32_t lfo_rnd;
-    int16_t lfo_prev;            /* (1.3) the S&H value of the cycle before (mod.c SLEW glides from it to lfo_rnd's) */
-    uint32_t lfo_t;              /* (Skiff) control ticks since its retrigger (the graphs: ui_graph.c lfo_view_at) */
     /* keyboard / arp input: held notes in press order */
     uint8_t held[16];
     uint8_t nheld;
     uint8_t arp_phys;            /* keys physically held for the arp */
     uint8_t latched;             /* HOLD: keep notes after release */
     /* arp runtime */
-    uint32_t arp_pos;            /* q8 samples into the current arp step */
-    uint32_t arp_idx;
     uint8_t arp_note;            /* sounding arp note, 0 = none */
     uint8_t arp_walk;            /* WALK: the place in the note list it stands on */
     uint8_t arp_ch[3];           /* CHORD: the other notes sounding with arp_note, 0 = none */
     uint8_t arp_odd;             /* (Skiff) the arp step running is an odd one of the grid (SWING: seq.c arp_step) */
-    uint32_t arp_off;            /* q8 sample time of its note-off */
     /* sequencer */
-    step_t step[NSTEP];
-    uint32_t seq_pos;            /* q8 samples into the current step */
-    uint16_t seq_idx;
+    uint8_t seq_idx;
     uint8_t seq_cnt;             /* (Skiff) steps of the pass so far (0: none yet, a run starts: PLAY, a song row); seq_next */
     uint8_t seq_down;            /* (Skiff) DIR PING: on its way down */
     uint8_t seq_notes[4 + NLANE];   /* sounding seq notes (the step's notes, then its hits) */
@@ -518,9 +536,6 @@ typedef struct track {
     uint8_t fire_idx;            /* (Skiff) the step played last (NUDGE: not always seq_idx): its RATCH parts, FLAM */
     uint8_t nud;                 /* (Skiff) NUDGE: NUD_LATE, NUD_EARLY, NUD_DONE (seq.c seq_enter) */
     uint8_t early_idx;           /* (Skiff) NUD_EARLY / NUD_DONE: the next step, played early */
-    uint32_t late_at, early_at;  /* (Skiff) the seq_pos the playing step (late) / the next (early) plays at */
-    uint32_t rat_pos;            /* (Skiff) samples since the step played last started, its nudge in: RATCH, FLAM */
-    uint32_t seq_off;
     uint8_t seq_active;          /* any step programmed */
     uint8_t rskip_idx;           /* live recording put notes into the step about to play: */
     uint8_t rskip_n, rskip[NLANE];   /* do not trigger them again there (they sound already) */
@@ -529,27 +544,18 @@ typedef struct track {
     uint8_t rh_start;            /* the step they were recorded into */
     uint8_t rh_ties;             /* TIE steps written after it */
     uint8_t rh_last;             /* the last of them; rh_bak: what it held (an early release puts it back) */
-    step_t rh_bak;
     /* mono */
     uint8_t mono_stack[8];
     uint8_t nmono;
     uint8_t mono_note;           /* note the MONO / LEGATO / UNISON voice(s) play, 0 = none */
     uint8_t rr;                  /* POLY ROTATE: next voice to try */
-    /* mix runtime */
-    int32_t peak;
-    int32_t dist_hp, dist_lp1, dist_lp2;   /* DIST insert state (fx.c) */
-    int32_t dist_dc;                       /* (Skiff phase 9) the DC after HARD's and FOLD's clip (fx.c dist_hard) */
+    /* mix / engine switch runtime */
     uint8_t tail;                /* blocks to mix after the last voice (the DIST tail; (1.3) the INSERT's) */
     uint8_t ins_run;             /* (Skiff 1.3) the INSERT runs (fx.c track_insert): on, or fading */
-    uint8_t lfo_wrap;            /* (Skiff 1.3) the LFO's phase wrapped this block: its S&H is drawn after the tracks
-                                  * (voice.c track_lfo_end; in the pad before armp: track_t keeps its size) */
-    uint8_t hits;                /* (Skiff Q6) its note-ons, counted (voice.c trk_note_on): QUARK's event display
-                                  * (ui_graph.c qk_detector; the pad's last byte) */
-    int16_t armp, aholdp;        /* P_AMODE / P_AHOLD as last seen by the ISR */
-    /* engine switch (voice.c engine_block): the old engine's voices fade out, then it switches */
+    uint8_t lfo_wrap;            /* (Skiff 1.3) the LFO's phase wrapped this block: its S&H is drawn after the tracks */
+    uint8_t hits;                /* (Skiff Q6) its note-ons, counted (voice.c trk_note_on): QUARK's event display */
+    uint8_t armp, aholdp;        /* P_AMODE / P_AHOLD as last seen by the ISR */
     uint8_t xf_on, xf;           /* fading; blocks of the fade still to render */
-    int16_t pe_old[8];           /* P_E0..P_E7 of the sounding engine: the fade renders with these */
-    uint32_t esync_k[3];         /* (1.3) ATK's step, DEC's and REL's coefficient (Q16) this block (voice.c esync_coef) */
     uint8_t spread_on;           /* (1.3) SPREAD this block (fx.c mix_part, voice.c track_render) */
     uint8_t lpan_on;             /* (2.0, #36) a drum kit with a lane panned, this block (the same, voice.c lpan_render) */
     uint8_t sp_alt;              /* (1.3) SPREAD: the side the next voice starts on (alternating, voice.c voice_start) */
@@ -558,9 +564,6 @@ typedef struct track {
     uint8_t mw, at;              /* CC1 mod wheel, channel aftertouch */
     uint8_t ex_off;              /* 127 - CC11 expression (0: full, the MIDI default) */
     uint8_t m_vel, m_key, m_vi;  /* the latest note-on: velocity, note, voice index (per-block destinations) */
-    int16_t m_rnd;               /* .. its RAND */
-    int32_t m_env;               /* the amp envelope of voice m_vi, last block (Q15) */
-    int32_t m_env2;              /* (Skiff phase 9) .. its ENV 2 (Q15; while a MOD slot uses it) */
 } track_t;
 
 typedef struct {
@@ -578,6 +581,19 @@ typedef struct {
 } song_t;
 
 static track_t trk[NTRK];        /* the instrument: six parts */
+#define TRK_IDX_MUL ((1u << 19) / (uint32_t)sizeof(track_t) + 1u)
+static inline uint32_t trk_index(const track_t *t)
+{
+    uint32_t off = (uint32_t)((const uint8_t *)t - (const uint8_t *)trk);
+    return (off * TRK_IDX_MUL) >> 19;
+}
+_Static_assert((((0u * (uint32_t)sizeof(track_t)) * TRK_IDX_MUL) >> 19) == 0u &&
+               (((1u * (uint32_t)sizeof(track_t)) * TRK_IDX_MUL) >> 19) == 1u &&
+               (((2u * (uint32_t)sizeof(track_t)) * TRK_IDX_MUL) >> 19) == 2u &&
+               (((3u * (uint32_t)sizeof(track_t)) * TRK_IDX_MUL) >> 19) == 3u &&
+               (((4u * (uint32_t)sizeof(track_t)) * TRK_IDX_MUL) >> 19) == 4u &&
+               (((5u * (uint32_t)sizeof(track_t)) * TRK_IDX_MUL) >> 19) == 5u,
+               "trk_index multiply-shift exact");
 static song_t song;
 static uint8_t ui_cpu;           /* the load (%) the MENU shows: taken at each frame's start (main.c), so a frame draws one
                                   * value ((Skiff Studio) the cast's F tells the copy) */
@@ -600,11 +616,19 @@ static inline int32_t track_swing(const track_t *t)
     int32_t sw = t->p[P_SSWING] + song.g[G_SWING];
     return sw < 0 ? 0 : sw > SWING_MAX ? SWING_MAX : sw;
 }
+/* exact divide by 250 for all uint32_t (ceil(2^36 / 250) = 0x10624DD3) */
+static inline uint32_t div250u(uint32_t x)
+{
+    return (uint32_t)(((uint64_t)x * 0x10624DD3ull) >> 36);
+}
 /* the length of step idx of a straight length `base`, swung: even steps longer, odd ones shorter */
 static inline uint32_t swing_step_len(const track_t *t, uint32_t base, uint32_t idx)
 {
-    int32_t sw = track_swing(t) * (int32_t)base / 250;
-    return base + (uint32_t)((idx & 1u) ? -sw : sw);
+    uint32_t s = (uint32_t)track_swing(t), sw;
+    if (!s)
+        return base;
+    sw = div250u(s * base);
+    return (idx & 1u) ? base - sw : base + sw;
 }
 
 /* (2.5, #107) the quarter note in samples: a whole number of 24-sample units, so every DIV (1/4 .. 1/32, 1/8T, 1/16T,

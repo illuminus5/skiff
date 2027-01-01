@@ -31,71 +31,76 @@ static void draw_about_qr(int32_t x, int32_t y)
  * characters; the same layout computes the scroll limit and draws clipped bands.
  * Mixed case here (long text); S throughout, the title in L. */
 #define MENU_DOC_H 196                                /* the document: screen rows 24..220 */
-enum { MC_TEXT, MC_TITLE, MC_URL };
-typedef struct { const char *text; uint8_t kind; } menu_credit_t;
-static const menu_credit_t MENU_CREDITS[] = {
-    {"FELUCCA", MC_TITLE},                     /* (Skiff 1.0) the firmware Skiff is built on */
-    {"Leo Kuroshita, H\xFCgelton Instruments / GPL-3.0", MC_TEXT},
-    {"https://github.com/hugelton/Felucca", MC_URL},
-    {"", MC_TEXT},
-    {"H\xFCgelton Instruments", MC_TITLE},  /* Felucca's own: above; these are ours too */
-    {"Leo Kuroshita", MC_TEXT},
-    {"CrispyZebra (PHASE waveforms), the DRUM voices: GPL-3.0", MC_TEXT},
-    {"Fukiai icon font: MIT", MC_TEXT},
-    {"https://github.com/hugelton", MC_URL},
-    {"", MC_TEXT},
-    {"KLATTSCH", MC_TITLE},
-    {"Tony Gies / MIT", MC_TEXT},
-    {"https://github.com/tgies/klattsch", MC_URL},
-    {"", MC_TEXT},
-    {"DAISYSP", MC_TITLE},
-    {"Electrosmith, Emilie Gillet", MC_TEXT},
-    {"MIT", MC_TEXT},
-    {"https://github.com/electro-smith/DaisySP", MC_URL},
-    {"", MC_TEXT},
-    {"DEXED + MSFA", MC_TITLE},
-    {"Pascal Gauthier, Google Inc.", MC_TEXT},
-    {"msfa: Apache-2.0, Dexed: GPL-3.0", MC_TEXT},
-    {"https://github.com/asb2m10/dexed", MC_URL},
-    {"", MC_TEXT},
-    {"JIANT FM", MC_TITLE},
-    {"juanjiant-bit: the DRUM-X engine / GPL-3.0", MC_TEXT},
-    {"https://github.com/juanjiant-bit/JIANT", MC_URL},
-    {"", MC_TEXT},
-    {"RINGS", MC_TITLE},
-    {"Emilie Gillet / MIT", MC_TEXT},
-    {"https://github.com/pichenettes/eurorack", MC_URL},
-    {"", MC_TEXT},
-    {"FM1-CLK320-PROBE", MC_TITLE},              /* (Skiff) MENU > CPU CLOCK 320 MHZ (hal/fm1_clk320.h) */
-    {"curist: the 320 MHz switch / MIT, after the JieLi AC79 SDK (Apache-2.0)", MC_TEXT},
-    {"https://github.com/curist/fm1-clk320-probe", MC_URL},
-    {"", MC_TEXT},
+/* Packed NUL-delimited stream prefixed by 1-byte kind (1=text, 2=title, 3=URL), ending with \0\0.
+ * Full source URLs stay verbatim in flash. */
+#define MC_T "\x01"
+#define MC_H "\x02"
+#define MC_U "\x03"
+static const char MENU_CREDITS[] =
+    MC_H "FELUCCA\0"                                  /* (Skiff 1.0) the firmware Skiff is built on */
+    MC_T "Leo Kuroshita, H\xFCgelton Instruments / GPL-3.0\0"
+    MC_U "https://github.com/hugelton/Felucca\0"
+    MC_T "\0"
+    MC_H "H\xFCgelton Instruments\0"                  /* Felucca's own: above; these are ours too */
+    MC_T "Leo Kuroshita\0"
+    MC_T "CrispyZebra (PHASE waveforms), the DRUM voices: GPL-3.0\0"
+    MC_T "Fukiai icon font: MIT\0"
+    MC_U "https://github.com/hugelton\0"
+    MC_T "\0"
+    MC_H "KLATTSCH\0"
+    MC_T "Tony Gies / MIT\0"
+    MC_U "https://github.com/tgies/klattsch\0"
+    MC_T "\0"
+    MC_H "DAISYSP\0"
+    MC_T "Electrosmith, Emilie Gillet\0"
+    MC_T "MIT\0"
+    MC_U "https://github.com/electro-smith/DaisySP\0"
+    MC_T "\0"
+    MC_H "DEXED + MSFA\0"
+    MC_T "Pascal Gauthier, Google Inc.\0"
+    MC_T "msfa: Apache-2.0, Dexed: GPL-3.0\0"
+    MC_U "https://github.com/asb2m10/dexed\0"
+    MC_T "\0"
+    MC_H "JIANT FM\0"
+    MC_T "juanjiant-bit: the DRUM-X engine / GPL-3.0\0"
+    MC_U "https://github.com/juanjiant-bit/JIANT\0"
+    MC_T "\0"
+    MC_H "RINGS\0"
+    MC_T "Emilie Gillet / MIT\0"
+    MC_U "https://github.com/pichenettes/eurorack\0"
+    MC_T "\0"
+    MC_H "FM1-CLK320-PROBE\0"                         /* (Skiff) MENU > CPU CLOCK 320 MHZ (hal/fm1_clk320.h) */
+    MC_T "curist: the 320 MHz switch / MIT, after the JieLi AC79 SDK (Apache-2.0)\0"
+    MC_U "https://github.com/curist/fm1-clk320-probe\0"
+    MC_T "\0"
 #if BOARD_SMK37
-    {"SMK-37 PORT", MC_TITLE},                   /* (Skiff) the SMK-37 build: genkigenki's board layer (smk_input.h ..) */
-    {"genkigenki (M. Geisler): the SMK-37 board layer for Felucca / GPL-3.0", MC_TEXT},
-    {"https://github.com/genkigenki/Felucca", MC_URL},
-    {"", MC_TEXT},
+    MC_H "SMK-37 PORT\0"                              /* (Skiff) the SMK-37 build: genkigenki's board layer (smk_input.h ..) */
+    MC_T "genkigenki (M. Geisler): the SMK-37 board layer for Felucca / GPL-3.0\0"
+    MC_U "https://github.com/genkigenki/Felucca\0"
+    MC_T "\0"
 #endif
-    {"BARLOW CONDENSED", MC_TITLE},              /* (Skiff U1) the face on the screen (Inter Tight: not in the build) */
-    {"The Barlow Project Authors", MC_TEXT},
-    {"SIL Open Font License 1.1", MC_TEXT},
-    {"https://github.com/jpt/barlow", MC_URL},
-    {"", MC_TEXT},
-    {"VSCO-2 CE + VCSL", MC_TITLE},
-    {"Versilian Studios / CC0 1.0", MC_TEXT},
-    {"https://github.com/sgossner/VSCO-2-CE", MC_URL},
-    {"https://github.com/sgossner/VCSL", MC_URL},
-    {"", MC_TEXT},
-    {"YUE2", MC_TITLE},                          /* (Skiff phase 9) the music model SLICE's BREAK and FUNK were made with */
-    {"Multimodal Art Projection: SLICE's BREAK and FUNK", MC_TEXT},
-    {"https://github.com/multimodal-art-projection/YuE", MC_URL},
-    {"", MC_TEXT},
-    {"VOICE", MC_TITLE},
-    {"Dennis H. Klatt (1980)", MC_TEXT},
-    {"https://doi.org/10.1121/1.383940", MC_URL},
-    {"Hillenbrand, Getty, Clark and Wheeler (1995)", MC_TEXT},
-    {"https://doi.org/10.1121/1.411872", MC_URL},
-};
+    MC_H "BARLOW CONDENSED\0"                         /* (Skiff U1) the face on the screen (Inter Tight: not in the build) */
+    MC_T "The Barlow Project Authors\0"
+    MC_T "SIL Open Font License 1.1\0"
+    MC_U "https://github.com/jpt/barlow\0"
+    MC_T "\0"
+    MC_H "VSCO-2 CE + VCSL\0"
+    MC_T "Versilian Studios / CC0 1.0\0"
+    MC_U "https://github.com/sgossner/VSCO-2-CE\0"
+    MC_U "https://github.com/sgossner/VCSL\0"
+    MC_T "\0"
+    MC_H "YUE2\0"                                     /* (Skiff phase 9) the music model SLICE's BREAK and FUNK were made with */
+    MC_T "Multimodal Art Projection: SLICE's BREAK and FUNK\0"
+    MC_U "https://github.com/multimodal-art-projection/YuE\0"
+    MC_T "\0"
+    MC_H "VOICE\0"
+    MC_T "Dennis H. Klatt (1980)\0"
+    MC_U "https://doi.org/10.1121/1.383940\0"
+    MC_T "Hillenbrand, Getty, Clark and Wheeler (1995)\0"
+    MC_U "https://doi.org/10.1121/1.411872\0";
+#undef MC_T
+#undef MC_H
+#undef MC_U
 
 static int32_t menu_text(const char *s, int32_t y, uint16_t col, int draw)
 {
@@ -105,9 +110,11 @@ static int32_t menu_text(const char *s, int32_t y, uint16_t col, int draw)
         int32_t pen = 0;                                 /* 1/16 px, as text_w adds it up */
         while (s[n] && n < sizeof line - 1u) {
             uint32_t c = (uint8_t)s[n];
+            aag_t g;
             line[n] = s[n];
             line[n + 1u] = 0;
-            pen += (prev ? kern(&AF_S, prev, c) : 0) + AF_S.g[glyph(&AF_S, c)].adv;
+            aag_get(&AF_S, glyph(&AF_S, c), &g);
+            pen += (prev ? kern(&AF_S, prev, c) : 0) + g.adv;
             prev = c;
             if ((pen + 8) >> 4 > 226)
                 break;
@@ -129,17 +136,18 @@ static int32_t menu_text(const char *s, int32_t y, uint16_t col, int draw)
 
 static int32_t menu_document(int32_t y, int draw)
 {
-    uint32_t i;
+    const char *p;
     if (draw) {
         cv_text(6, y + 2, &AF_L, "SKIFF", T_THEME);
         cv_text(6, y + 38, &AF_S, "Groovebox on Felucca", T_TEXT);
         cv_text(6, y + 58, &AF_M, FELUCCA_VERSION, T_THEME);
         cv_text_r(232, y + 61, &AF_S, __DATE__, T_MID, T_BG);
         {   /* (Skiff) the core clock now, from the PLL (hal/fm1_clk.h; MENU > SYSTEM > CPU CLOCK) */
-            char c[16] = "CPU ?";
+            char c[16];
+            str_cpy(c, "CPU ?", sizeof c);
             if (CLK_MHZ())
                 fmt_int(c + 4, (int32_t)CLK_MHZ());
-            str_cpy(c + str_len(c), " MHZ", sizeof c - str_len(c));
+            str_cat(c, " MHZ", sizeof c);
             cv_text_r(232, y + 82, &AF_S, c, T_MID, T_BG);
         }
         cv_text(6, y + 82, &AF_S, "Skiff: illuminus5", T_TEXT);   /* (Skiff 1.0) its source (the QR), Felucca's */
@@ -151,14 +159,15 @@ static int32_t menu_document(int32_t y, int draw)
         draw_about_qr(158, y + 122);
     }
     y = menu_text("CREDITS", y + 216, T_THEME, draw) + 8;
-    for (i = 0; i < NELEM(MENU_CREDITS); i++) {
-        const menu_credit_t *c = &MENU_CREDITS[i];
-        const char *text = c->text;
+    for (p = MENU_CREDITS; *p; ) {
+        uint8_t kind = (uint8_t)*p++;
+        const char *text = p;
+        p += str_len(p) + 1u;
         /* Display host/path once; the full source URL stays in the flash table. */
-        if (c->kind == MC_URL && str_len(text) >= 8u && !memcmp(text, "https://", 8))
+        if (kind == 3u && str_len(text) >= 8u && !memcmp(text, "https://", 8))
             text += 8;
         if (!text[0]) y += 8;
-        else y = menu_text(text, y, c->kind == MC_TITLE ? T_THEME : c->kind == MC_URL ? T_MID : T_TEXT, draw);
+        else y = menu_text(text, y, kind == 2u ? T_THEME : kind == 3u ? T_MID : T_TEXT, draw);
     }
     y = menu_text("LICENSES + SOURCE", y + 12, T_THEME, draw);
     y = menu_text("DRUM + own samples: GPL-3.0-only", y, T_TEXT, draw);
@@ -365,8 +374,7 @@ static void menu_row(uint32_t k, uint32_t row)
         return;
     }
     if (row == MI_HOLD) {                              /* "0.4" and its unit */
-        char b[8] = "0.4";
-        b[2] = (char)('0' + HOLD_MS[settings_hold % 4u] / 100u);
+        char b[4] = {'0', '.', (char)('0' + HOLD_MS[settings_hold % 4u] / 100u), 0};
         GFX_HOOK_ALIGN(0, y, 0, y + h, AL_V, "menu row value centred up/down");
         GFX_HOOK_ALIGN(0, 0, 0, vy + AF_M.asc, AL_B, "menu row unit on its value's baseline");
         x0 = cv_text_r(cv_text_r(MR_VR, vy + AF_M.asc - AF_S.asc, &AF_S, "s", sk, bg) - 3, vy, &AF_M, b, val, bg);
@@ -467,15 +475,16 @@ static void draw_menu(void)
     split = menu_split(n);
     for (pass = 0; pass < 2u; pass++) {
         int32_t top_y = pass ? (int32_t)split : H_HEAD;
+        int32_t ph = mr_y(n) - mr_gap() + MP_PAD - MP_Y;
         cv_begin(240, pass ? 240u - split : split - H_HEAD, T_BG);
         cv_oy = -top_y;                               /* drawn in screen rows */
         if (!pass)
             menu_tabs();
         if (ux.crypt) {                               /* (Skiff) CRYPT: the rows' panel stone, a double frame */
-            cr_stone(4, MP_Y, 232, mr_y(n) - mr_gap() + MP_PAD - MP_Y, T_SURF);
-            cr_frame2(4, MP_Y, 232, mr_y(n) - mr_gap() + MP_PAD - MP_Y, T_LINE);
+            cr_stone(4, MP_Y, 232, ph, T_SURF);
+            cr_frame2(4, MP_Y, 232, ph, T_LINE);
         } else
-            cv_rrect(4, MP_Y, 232, mr_y(n) - mr_gap() + MP_PAD - MP_Y, 8, T_SURF, T_BG);   /* the rows' panel */
+            cv_rrect(4, MP_Y, 232, ph, 8, T_SURF, T_BG);   /* the rows' panel */
         for (k = 0; k < n; k++)
             if (mr_y(k) + mr_h() > top_y && mr_y(k) - 1 < top_y + (int32_t)cv_h)
                 menu_row(k, first + k);

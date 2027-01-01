@@ -14,10 +14,16 @@ static uint32_t ed_ui_caps(void)
 #endif
     return caps;
 }
-static void ed_u28(uint32_t n)
+#ifndef ED_U7_DEFINED
+#define ED_U7_DEFINED 1
+static __attribute__((noinline)) void ed_u7(uint32_t v, uint32_t n)
 {
-    for (uint32_t i = 0; i < 4; i++) ed_b((n >> (i * 7)) & 127u);
+    while (n--) {
+        ed_b(v);
+        v >>= 7;
+    }
 }
+#endif
 static void ed_ui_state(void)
 {
     uint32_t sig = 0;
@@ -31,14 +37,12 @@ static void ed_ui_state(void)
 #endif
 #ifdef FELUCCA_FAVORITES
     ed_b(favorites.filter);
-    sig = 2166136261u;
-    for (uint32_t i = 0; i < sizeof favorites; i++)
-        sig = (sig ^ ((const uint8_t *)&favorites)[i]) * 16777619u;
+    sig = proj_hash(&favorites, sizeof favorites);
 #else
     ed_b(127);
 #endif
-    ed_u28(sig);
-    ed_u28(up_gen);
+    ed_u7(sig, 4u);
+    ed_u7(up_gen, 4u);
 }
 /* Writes use the same flash path as the panel. rc 3 means applied in RAM,
  * but not saved (absent flash or a failed write); rc 4 means queued until STOP.
@@ -50,11 +54,7 @@ static uint32_t ed_ui_save(void)
 #if FELUCCA_FLASH
     if (!flash_ok || persist_pending == 2u) return 3;
     if (persist_pending == 1u) return 4;
-    {
-        sks_t p = persist_saved;                   /* ((2.0) everything saved: the palette, the favourites, the colours) */
-        settings_export(&p);
-        return memcmp(&p, &persist_saved, sizeof p) ? 3u : 0u;
-    }
+    return 0;
 #else
     return 3;
 #endif

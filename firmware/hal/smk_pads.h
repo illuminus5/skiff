@@ -31,10 +31,16 @@ enum { SMK_KV_DYN, SMK_KV_SOFT, SMK_KV_HARD, SMK_KV_F64, SMK_KV_F100, SMK_KV_F12
 static volatile uint8_t smk_kv_mode;
 static uint32_t smk_vel(uint32_t v)            /* v 1..127 as struck -> as it plays */
 {
+    uint32_t n;
     v = v < 1u ? 1u : v > 127u ? 127u : v;
     switch (smk_kv_mode) {
-    case SMK_KV_SOFT: return 127u - (127u - v) * (127u - v) / 127u;
-    case SMK_KV_HARD: return v * v / 127u ? v * v / 127u : 1u;
+    case SMK_KV_SOFT:
+        n = (127u - v) * (127u - v);
+        return 127u - ((n + (n >> 7) + 1u) >> 7);
+    case SMK_KV_HARD:
+        n = v * v;
+        n = (n + (n >> 7) + 1u) >> 7;
+        return n ? n : 1u;
     case SMK_KV_F64: return 64u;
     case SMK_KV_F100: return 100u;
     case SMK_KV_F127: return 127u;

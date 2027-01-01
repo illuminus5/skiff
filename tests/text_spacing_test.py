@@ -38,23 +38,60 @@ LIMIT = {"S": 0.5, "M": 0.5, "L": 1.0, "V": 1.0}   # (Skiff 2.0) 2 phases on S M
 
 
 def parse(path):
-    """the faces of a generated ui_fonts.h -> {name: dict(h, asc, first, last, ex, psh, g, data, kern)}"""
+    """the faces of a generated ui_fonts.h -> {name: dict(h, asc, first, last, ex, psh, g, data, kern, hc)}"""
     t = Path(path).read_text()
+    arr_sym = lambda sym: [int(v, 0) for v in re.search(r"%s\[\d+\] = \{([^}]*)\}" % sym, t)
+                           .group(1).replace("\n", " ").split(",") if v.strip()]
     faces = {}
     for m in re.finditer(r"static const aafont_t AF_(\w+) = \{([^}]*)\};", t):
         name, f = m.group(1), [x.strip() for x in m.group(2).split(",")]
-        arr = lambda n: [int(v, 0) for v in re.search(r"AF_%s_%s\[\d+\] = \{([^}]*)\}" % (name, n), t)
-                         .group(1).replace("\n", " ").split(",") if v.strip()]
-        g = [tuple(int(v) for v in e.split(",")) for e in
-             re.findall(r"\{(-?\d+, -?\d+, -?\d+, -?\d+, -?\d+, -?\d+)\}",
-                        re.search(r"AF_%s_G\[\d+\] = \{(.*?)\n\};" % name, t, re.S).group(1))]
+        first, last, nex, adv0 = int(f[2]), int(f[3]), int(f[4]), int(f[5])
+        psh = int(f[11]) if len(f) > 11 else 0
+        ex = arr_sym(f[10])[:nex] if f[10] != "0" else []
+        if f[6] != "0":
+            g = [tuple(int(v, 0) for v in e.split(",")) for e in
+                 re.findall(r"\{(-?\d+, -?\d+, -?\d+, -?\d+, -?\d+, -?\d+)\}",
+                            re.search(r"%s\[\d+\] = \{(.*?)\n\};" % f[6], t, re.S).group(1))]
+        else:
+            adv_arr = arr_sym(f[9])
+            gc = [(int(a, 0), int(b, 0)) for a, b in
+                  re.findall(r"\{(\d+),\s*(0x[0-9a-fA-F]+|\d+)\}",
+                             re.search(r"%s\[\d+\] = \{(.*?)\n\};" % f[14], t, re.S).group(1))]
+            g = []
+            for idx, (off, box) in enumerate(gc):
+                adv = adv0 + adv_arr[idx >> psh]
+                if psh:
+                    bx, by, bw, bh = (box & 3) - 1, (box >> 2) & 15, (box >> 6) & 15, (box >> 10) & 31
+                else:
+                    bx, by, bw, bh = box & 1, (box >> 1) & 31, (box >> 6) & 31, (box >> 11) & 31
+                g.append((off, adv, bx, by, bw, bh))
         kern = {}
         if f[8] != "0":
-            kern = dict(zip(arr("KERN"), arr("KD")))
-        faces[name] = {"h": int(f[0]), "asc": int(f[1]), "first": int(f[2]), "last": int(f[3]), "nex": int(f[4]),
-                       "g": g, "data": bytes(arr("DATA")), "kern": kern, "ex": arr("EX")[:int(f[4])],
-                       "psh": int(f[11]) if len(f) > 11 else 0,
-                       "hc": arr("HC") if len(f) > 12 and f[12] != "0" else None}
+            blob = arr_sym(f[8])
+            codes = list(range(first, last + 1)) + ex
+            ng = len(codes)
+            nL = blob[0]
+            lcls = blob[1:1 + ng]
+            rcls = blob[1 + ng:1 + 2 * ng]
+            row_off = blob[1 + 2 * ng:1 + 2 * ng + nL + 1]
+            pairs = blob[1 + 2 * ng + nL + 1:]
+            rmap = {}
+            for gi, rc in enumerate(rcls):
+                if rc:
+                    rmap.setdefault(rc, []).append(codes[gi])
+            for ga, lc in enumerate(lcls):
+                if not lc:
+                    continue
+                for i in range(row_off[lc - 1], row_off[lc]):
+                    rc = pairs[2 * i]
+                    v = pairs[2 * i + 1]
+                    d = v - 256 if v >= 128 else v
+                    for bc in rmap.get(rc, ()):
+                        kern[(codes[ga] << 8) | bc] = d
+        hc = arr_sym(f[12]) if len(f) > 12 and f[12] != "0" else None
+        faces[name] = {"h": int(f[0]), "asc": int(f[1]), "first": first, "last": last, "nex": nex,
+                       "g": g, "data": bytes(arr_sym(f[7])), "kern": kern, "ex": ex,
+                       "psh": psh, "hc": hc}
     return faces
 
 
@@ -110,8 +147,8 @@ def place(f, s):
 
 def bitmap(f, e):
     off, adv, bx, by, bw, bh = e
-    if f["hc"]:                                      # Huffman-coded (gen_aa_font.py huff_pack)
-        return gf.huff_unpack(f["hc"], f["data"][off:], bw * bh)
+    if f["hc"]:                                      # bit-packed Huffman (gen_aa_font.py huff_pack_stream)
+        return gf.huff_unpack_bits(f["hc"], f["data"], off, bw * bh)
     v = []
     for b in f["data"][off:off + (bw * bh + 1) // 2]:
         v += [b >> 4, b & 15]

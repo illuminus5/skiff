@@ -68,9 +68,11 @@ static uint32_t smk_breath(uint32_t c)               /* a breathing pad: dark ..
 static void smk_pads_steps(void)
 {
     const track_t *t = TSEL;
-    uint32_t p, len = (uint32_t)t->p[P_SLEN], col = smk_rgb(T_TRK(song.sel), SMK_PAD_FULL);
+    uint16_t tc = T_TRK(song.sel);
+    uint32_t p, len = (uint32_t)t->p[P_SLEN], col = smk_rgb(tc, SMK_PAD_FULL), col_tie = smk_rgb(tc, SMK_PAD_FULL / 2u);
     uint32_t ph = song.playing && t->seq_idx < len && t->seq_idx / 16u == ui.bank ? t->seq_idx % 16u : 0xFFu;
-    int edit = !ui.home && !ui.menu && step_page(cur_page()->graph), drum = drum_track(t);
+    uint32_t slo = sel_lo(), shi = sel_hi();
+    int edit = !ui.home && !ui.menu && !song.playing && step_page(cur_page()->graph), drum = drum_track(t);
     for (p = 0; p < 16u; p++) {
         uint32_t i = ui.bank * 16u + p, c;
         const step_t *st = &t->step[i % NSTEP];
@@ -81,8 +83,8 @@ static void smk_pads_steps(void)
         if (drum)
             c = (step_lanes(st) >> ui.lane) & 1u ? col : SMK_PAD_FAINT;
         else
-            c = step_on(st) ? col : step_tie(st) ? smk_rgb(T_TRK(song.sel), SMK_PAD_FULL / 2u) : SMK_PAD_FAINT;
-        if (edit && i >= sel_lo() && i <= sel_hi() && !song.playing)   /* ((2.0) the selection's range) */
+            c = step_on(st) ? col : step_tie(st) ? col_tie : SMK_PAD_FAINT;
+        if (edit && i >= slo && i <= shi)            /* ((2.0) the selection's range) */
             c = SMK_PAD_WHITE << 16 | SMK_PAD_WHITE << 8 | SMK_PAD_WHITE;
         if (p == ph)
             c = smk_mixw(c, 128u);
@@ -95,17 +97,22 @@ static void smk_pads_steps(void)
  * the steps */
 static void smk_pads_out(const uint8_t *nl, const uint8_t *nd, const uint8_t *nb, const uint8_t *nm)
 {
-    uint32_t w, k, col = smk_rgb(T_TRK(song.sel), SMK_PAD_FULL);
+    uint16_t tc;
+    uint32_t w, k, col, col_br, col_mid;
     if (!smk_pads_keys() || grid_on()) {
         smk_pads_steps();
         return;
     }
+    tc = T_TRK(song.sel);
+    col = smk_rgb(tc, SMK_PAD_FULL);
+    col_br = smk_breath(col);
+    col_mid = smk_rgb(tc, SMK_PAD_FULL / 3u);
     for (w = 0, k = 0; k < 27u && w < 16u; k++) {
         uint32_t q = LED_KEY0 + k, b = 1u << (q & 7u), c;
         if (key_black(k))
             continue;
-        c = (nl[q >> 3] & b) ? col : (nb[q >> 3] & b) ? smk_breath(col) :
-            (nm[q >> 3] & b) ? smk_rgb(T_TRK(song.sel), SMK_PAD_FULL / 3u) : (nd[q >> 3] & b) ? SMK_PAD_FAINT : 0u;
+        c = (nl[q >> 3] & b) ? col : (nb[q >> 3] & b) ? col_br :
+            (nm[q >> 3] & b) ? col_mid : (nd[q >> 3] & b) ? SMK_PAD_FAINT : 0u;
         padled_set(w++, (uint8_t)(c >> 16), (uint8_t)(c >> 8), (uint8_t)c);
     }
 }
@@ -206,8 +213,8 @@ static void smk_faders(void)
         b[1] = (char)('1' + k % NTRK);
         b[2] = ' ';
         str_cpy(b + 3, SMK_FB_N[smk_fbank % 4u], sizeof b - 3u);
-        str_cpy(b + str_len(b), " ", sizeof b - str_len(b));
-        str_cpy(b + str_len(b), val, sizeof b - str_len(b));
+        str_cat(b, " ", sizeof b);
+        str_cat(b, val, sizeof b);
         ui_say(b, unit ? unit : "");
         ui.force = 1;
     }
@@ -228,28 +235,30 @@ static void smk_midi(uint32_t st, uint32_t ch, uint32_t d1, uint32_t d2)   /* as
 static void smk_wheels(void)
 {
     enum { DEAD = 12, SPAN0 = 80, MOD_LO = 485, MOD_HI = 615 };
-    static int32_t pc, plo, phi, mlo, mhi, rest, prest, sb = 0, sm = 0, sp = 0, sch = -1;
+    static int16_t pc, plo, phi, mlo, mhi, prest, sb;
+    static uint8_t rest, sm, sp;
+    static int8_t sch = -1;
     int32_t p = smk_rd.wheel[0], m = smk_rd.wheel[1], pedal = smk_rd.pedal, d, b, mw, pd,
             ch = (int32_t)trk_midi_ch(song.sel);
     if (!smk_rd.ready)
         return;
     if (!pc) {
-        pc = p;
-        plo = p - SPAN0;
-        phi = p + SPAN0;
-        mlo = m < MOD_LO ? m : MOD_LO;
-        mhi = m > MOD_HI ? m : MOD_HI;
-        prest = pedal;
+        pc = (int16_t)p;
+        plo = (int16_t)(p - SPAN0);
+        phi = (int16_t)(p + SPAN0);
+        mlo = (int16_t)(m < MOD_LO ? m : MOD_LO);
+        mhi = (int16_t)(m > MOD_HI ? m : MOD_HI);
+        prest = (int16_t)pedal;
     }
-    plo = p < plo ? p : plo;
-    phi = p > phi ? p : phi;
-    mlo = m < mlo ? m : mlo;
-    mhi = m > mhi ? m : mhi;
+    plo = (int16_t)(p < plo ? p : plo);
+    phi = (int16_t)(p > phi ? p : phi);
+    mlo = (int16_t)(m < mlo ? m : mlo);
+    mhi = (int16_t)(m > mhi ? m : mhi);
     d = p - pc;
     if (d > -DEAD && d < DEAD) {
         b = 0;
-        if (++rest > 200) {                          /* resting: the centre follows a slow drift */
-            pc += d > 0 ? 1 : d < 0 ? -1 : 0;
+        if (++rest > 200u) {                         /* resting: the centre follows a slow drift */
+            pc = (int16_t)(pc + (d > 0 ? 1 : d < 0 ? -1 : 0));
             rest = 0;
         }
     } else {
@@ -269,21 +278,22 @@ static void smk_wheels(void)
             if (sp)
                 smk_midi(0xB0u, (uint32_t)sch, 64, 0);
         }
-        sch = ch;
-        sb = sm = sp = 0;
+        sch = (int8_t)ch;
+        sb = 0;
+        sm = sp = 0;
     }
     if (b != sb) {
         uint32_t v = (uint32_t)(b + 8192);
         smk_midi(0xE0u, (uint32_t)ch, v & 127u, v >> 7);
-        sb = b;
+        sb = (int16_t)b;
     }
     if (mw != sm) {
         smk_midi(0xB0u, (uint32_t)ch, 1, (uint32_t)mw);
-        sm = mw;
+        sm = (uint8_t)mw;
     }
     if (pd != sp) {
         smk_midi(0xB0u, (uint32_t)ch, 64, pd ? 127u : 0u);
-        sp = pd;
+        sp = (uint8_t)pd;
     }
     smk_pedal = (uint8_t)pd;                         /* (the keys: seq.c kb_up) */
 }

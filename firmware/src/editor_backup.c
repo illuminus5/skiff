@@ -21,10 +21,27 @@ static const uint8_t ED_BK_IDS[29] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 16, 17, 18, 
 #define ED_BK_MAX ((uint32_t)sizeof proj_wire_u.raw)
 #define ED_BK_RAW (proj_wire_u.raw)  /* reuse the existing serialized main-loop scratch */
 _Static_assert(sizeof proj_wire_u.raw >= sizeof(upf_t) && sizeof proj_wire_u.raw >= sizeof(fm6_bank_t), "backup staging");
+#if !FELUCCA_LEGACY
+_Static_assert(sizeof proj_wire_u.capture <= sizeof proj_wire_u.raw,
+               "backup settings fit after SKF4 in proj_wire_u");
+#define ed_bk_settings (proj_wire_u.capture.settings)
+#else
 static sks_t ed_bk_settings;
-static uint8_t ed_bk_valid, ed_bk_put, ed_bk_id, ed_bk_gen;
+#endif
+static uint8_t ed_bk_valid, ed_bk_put, ed_bk_id;
+static uint32_t ed_bk_gen;
 static uint32_t ed_bk_len, ed_bk_crc, ed_bk_pos, ed_bk_ms, ed_bk_usb;
-static void ed_bk_u32(uint32_t n) { for (uint32_t i = 0; i < 5u; i++) ed_b((n >> (i * 7u)) & 127u); }
+#ifndef ED_U7_DEFINED
+#define ED_U7_DEFINED 1
+static __attribute__((noinline)) void ed_u7(uint32_t v, uint32_t n)
+{
+    while (n--) {
+        ed_b(v);
+        v >>= 7;
+    }
+}
+#endif
+static void ed_bk_u32(uint32_t n) { ed_u7(n, 5u); }
 static uint32_t ed_bk_r32(const uint8_t *p)
 {
     return (uint32_t)p[0] | (uint32_t)p[1] << 7 | (uint32_t)p[2] << 14 | (uint32_t)p[3] << 21 | (uint32_t)p[4] << 28;
@@ -46,14 +63,15 @@ static const uint8_t *ed_bk_object(uint32_t id, uint32_t *len)
     if (id == 1u) { *len = sizeof ed_bk_settings; return (const uint8_t *)&ed_bk_settings; }
     if (id >= 2u && id <= 5u) {                     /* ((2.0) the record's own size; one of a format of before as flash
                                                      * keeps it, for the editor's Restore to convert: proj_old) */
-        const proj_fmt_t *f = proj_fmt_of(&proj_slot[id - 2u], sizeof proj_slot[0]);
+        uint32_t sl = id - 2u;
+        int old = proj_old(sl);
+        const proj_fmt_t *f = proj_fmt_of(&proj_slot[sl], sizeof proj_slot[0]);
 #if FELUCCA_FLASH
         st_hdr_t h;
-        if (proj_old(id - 2u) && st_current(OBJ_PROJECT0 + id - 2u, &h) >= 0) { *len = h.len; return st_buf; }
+        if (old && st_current(OBJ_PROJECT0 + sl, &h) >= 0) { *len = h.len; return st_buf; }
 #endif
-        if (project_used(id - 2u) && !proj_old(id - 2u)) *len = f ? f->size : sizeof proj_slot[0];   /* (the converter's
-                                                                                                * SKF1: the slot) */
-        return (const uint8_t *)&proj_slot[id - 2u];
+        if (!old && project_used(sl)) *len = f ? f->size : sizeof proj_slot[0];   /* (the converter's SKF1: the slot) */
+        return (const uint8_t *)&proj_slot[sl];
     }
     if (id == 6u || id == 7u) {
         if (up_bank[id - 6u].magic == UP_BANK_MAGIC) *len = sizeof up_bank[0];
@@ -81,7 +99,7 @@ static uint32_t ed_bk_capture(void)
     if (ed_flash_stop()) return 3;
     (void)keep_all();                               /* (phase 5) the tracks' patterns written: the chunks hold them */
     project_capture(&proj_scratch);
-    if (!proj_pack2((project_store_t *)ED_BK_RAW, &proj_scratch, PROJ_SKF)) return 2;
+    if (!proj_pack2(&proj_wire, &proj_scratch, PROJ_SKF)) return 2;
     ed_bk_gen = ++proj_wire_gen;
 #if FELUCCA_FLASH
     ed_bk_settings = persist_saved;                 /* fields absent from this build survive */
@@ -112,10 +130,10 @@ static int ed_bk_set_ok(uint32_t palette, uint32_t lowcut, uint32_t zoom, uint32
     return palette_stored_ok(palette) && lowcut <= 2u && leds_stored_ok(zoom) && hold_stored_ok(bold) && filter <= 1u &&
            ed_bk_panel_valid(panel);
 }
-static uint32_t ed_bk_commit(void)
+static __attribute__((noinline)) uint32_t ed_bk_commit(void)
 {
     uint8_t *raw = ED_BK_RAW;
-    uint32_t obj, old = 0;
+    uint32_t obj, old = 0, was_per = 0;
     if (ed_bk_pos != ed_bk_len || st_crc32(raw, ed_bk_len) != ed_bk_crc) return 2;
     if (ed_bk_id == 0u || (ed_bk_id >= 2u && ed_bk_id <= 5u)) {
         if (ed_bk_len && !proj_import(&proj_scratch, raw, (int)ed_bk_len)) {   /* ((2.0) SKF3, SKF4: the editor converts */
@@ -138,7 +156,7 @@ static uint32_t ed_bk_commit(void)
 #endif
         }
         if (ed_bk_id == 0u) {                       /* (the last object of a restore: fm1backup.js) */
-            if (!ed_bk_len || project_restore_runtime(&proj_scratch)) return 2;
+            if (project_restore_runtime(&proj_scratch)) return 2;
 #if FELUCCA_LEGACY
             (void)proj_migrate(1);                  /* (phase 5) an older archive's projects (ids 2..5): SKF2 (SKF3) */
 #endif
@@ -150,27 +168,27 @@ static uint32_t ed_bk_commit(void)
         const sks_t *s = (const sks_t *)raw;
         if (ed_bk_len == sizeof *s ? s->magic != SKS_MAGIC ||
                                      !ed_bk_set_ok(s->palette, s->lowcut, s->zoom, s->bold, s->fav_filter, &s->panel)
-                                   : ed_bk_len != sizeof *p || p->magic != PERSIST_MAGIC ||
+                                   : p->magic != PERSIST_MAGIC ||
                                      !ed_bk_set_ok(p->palette, p->lowcut, p->zoom, p->bold, p->favorites.filter, &p->panel))
             return 2;
         if (ed_bk_len != sizeof *s) {
+            was_per = 1;
             settings_import(raw, (int)ed_bk_len);
-            memset(&ed_bk_settings, 0, sizeof ed_bk_settings);
-            settings_export(&ed_bk_settings);
-            memcpy(raw, &ed_bk_settings, sizeof ed_bk_settings);
-            ed_bk_len = sizeof ed_bk_settings;
+            memset(raw, 0, sizeof *s);
+            settings_export((sks_t *)raw);
+            ed_bk_len = sizeof *s;
         }
         obj = OBJ_SETTINGS;
     } else if (ed_bk_id == 6u || ed_bk_id == 7u) {
         const up_bank_t *p = (const up_bank_t *)raw;
-        if (ed_bk_len && (ed_bk_len != sizeof *p || p->magic != UP_BANK_MAGIC ||
-            p->rsize != sizeof(up_rec_t) || p->nslot != UP_PER_BANK)) return 2;
+        if (ed_bk_len && (p->magic != UP_BANK_MAGIC || p->rsize != sizeof(up_rec_t) || p->nslot != UP_PER_BANK))
+            return 2;
         /* Unknown record versions remain inert bytes, preserving future/older bank data. */
         obj = OBJ_UPRESET0 + ed_bk_id - 6u;
     } else if (ed_bk_id == 8u) {                    /* an older archive's FM6 bank: into the restored user presets */
         if (!ed_bk_len) return 0;
 #if FELUCCA_LEGACY
-        if (ed_bk_len != sizeof(fm6_bank_t) || !fm6_bank_valid((const fm6_bank_t *)raw)) return 2;
+        if (!fm6_bank_valid((const fm6_bank_t *)raw)) return 2;
         upf_migrate((const fm6_bank_t *)raw);
         sync_reload = 1; ui.force = 1;
         return upf_save() == 2 ? 4u : 0u;
@@ -179,15 +197,15 @@ static uint32_t ed_bk_commit(void)
 #endif
     } else if (ed_bk_id == 9u) {                    /* the user presets' FM6 patches (0: none) */
         const upf_t *u = (const upf_t *)raw;
-        if (ed_bk_len && (ed_bk_len != sizeof *u || !upf_valid(u) || (u->used >> (UP_SLOTS - 1u) >> 1))) return 2;
+        if (ed_bk_len && (!upf_valid(u) || (u->used >> (UP_SLOTS - 1u) >> 1))) return 2;
         if (ed_bk_len) memcpy(&upf, raw, sizeof upf); else upf_empty();
         sync_reload = 1; ui.force = 1;
         return upf_save() == 2 ? 4u : 0u;           /* (a failed write keeps the restored RAM copy) */
-    } else if (ED_BK_BANK(ed_bk_id)) {              /* (Skiff) a bank chunk: every pattern checked, then written */
+    } else {                                        /* (Skiff) ED_BK_BANK: a bank chunk, checked then written */
         if (!bank_chunk_ok(raw, ed_bk_len)) return 2;
         sync_reload = 1; ui.force = 1;
         return bank_restore(ed_bk_id - 16u, raw, ed_bk_len) ? 4u : 0u;
-    } else return 1;
+    }
 #if FELUCCA_FLASH
     if (!flash_ok || st_save(obj, raw, ed_bk_len)) return 4;
 #else
@@ -202,11 +220,11 @@ static uint32_t ed_bk_commit(void)
         else if (ed_bk_len)
             memcpy(&proj_slot[ed_bk_id - 2u], raw, ed_bk_len);
     } else if (ed_bk_id == 1u) {
-        memcpy(&ed_bk_settings, raw, sizeof ed_bk_settings);
-        settings_import(&ed_bk_settings, sizeof ed_bk_settings);
+        if (!was_per)
+            settings_import(raw, sizeof(sks_t));
         panel_init(); settings_init();
 #if FELUCCA_FLASH
-        persist_saved = ed_bk_settings; persist_pending = 0;
+        persist_saved = *(const sks_t *)raw; persist_pending = 0;
 #endif
     } else {
         uint32_t b = ed_bk_id - 6u;
@@ -221,10 +239,14 @@ static uint32_t ed_bk_commit(void)
  * FUN9, FUN8 (before the DRUM lane levels, 1.0.x), FUN7. ((2.0) the old ones are taken, then refused at the commit) */
 static int proj_store_len(uint32_t len)
 {
-    return len == PROJ_STORE_SIZE || len == PROJ_STORE4 || len == PROJ_STORE3 || len == PROJ_STORE2 ||
-           len == PROJ_STORE_V9 || len == PROJ_STORE_V8 || len == PROJ_STORE_V7;
+    static const uint16_t L[] = {PROJ_STORE_SIZE, PROJ_STORE4, PROJ_STORE3, PROJ_STORE2,
+                                 PROJ_STORE_V9, PROJ_STORE_V8, PROJ_STORE_V7};
+    for (uint32_t i = 0; i < sizeof L / sizeof L[0]; i++)
+        if (len == L[i])
+            return 1;
+    return 0;
 }
-static uint32_t ed_bk_write(const uint8_t *a, uint32_t n)
+static __attribute__((noinline)) uint32_t ed_bk_write(const uint8_t *a, uint32_t n)
 {
     /* the arguments first: a malformed request never stops the transport */
     if (n < 2u || a[0] > 3u || (a[1] > 9u && !ED_BK_BANK(a[1]))) return 1;
@@ -256,6 +278,9 @@ static uint32_t ed_bk_write(const uint8_t *a, uint32_t n)
         uint32_t rc = ed_bk_commit(); ed_bk_put = 0; return rc;
     }
     if (n < 9u || a[6] > 15u || ed_bk_r32(a + 2) != ed_bk_pos) return 1;
+#ifdef ST_BUF_SHARED
+    st_buf_inval();
+#endif
     uint32_t count = ed_unpack7(a + 7, n - 7u, ed_smp_buf, 256u);
     if (!count || count > ed_bk_len - ed_bk_pos) return 1;
     if (ed_flash_stop()) return 3;
@@ -279,7 +304,9 @@ static int ed_backup_handle(uint32_t cmd, const uint8_t *a, uint32_t n)
         uint32_t len = 0, off = n >= 6u ? ed_bk_r32(a + 1) : 0u;
         uint32_t count = n == 8u ? (uint32_t)a[6] | (uint32_t)a[7] << 7 : 0u;
         const uint8_t *p = n ? ed_bk_object(a[0], &len) : 0;
-        uint32_t rc = (!ed_bk_valid || ed_bk_usb != usb.resets || (n && !a[0] && ed_bk_gen != proj_wire_gen)) ? 5u : transport_busy() ? 3u :
+        /* The legacy converter retains SKS1 separately, only its runtime shares project staging. */
+        uint32_t rc = (!ed_bk_valid || ed_bk_usb != usb.resets ||
+                       (n && a[0] <= (FELUCCA_LEGACY ? 0u : 1u) && ed_bk_gen != proj_wire_gen)) ? 5u : transport_busy() ? 3u :
             n != 8u || a[5] > 15u || !p || !count || count > 256u || off > len || count > len - off ? 1u : 0u;
         ed_b(n ? a[0] : 127u); ed_b(rc); ed_bk_u32(off); ed_b(rc ? 0u : count & 127u); ed_b(rc ? 0u : count >> 7);
         if (!rc) ed_bk_pack(p + off, count);

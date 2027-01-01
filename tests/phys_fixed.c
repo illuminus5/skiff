@@ -20,19 +20,19 @@ void phys_fixed_render(int model, double hz, double structure, double brightness
     int32_t ac = (int32_t)(accent * 65536), bw = (int32_t)(bow * 65536);
     phys_reset(&S, model ? PM_STRING : PM_MODAL, 0x13579BDFu);
     if (model)
-        S.u.s.trig = 1;
+        S.u.str.s.trig = 1;
     else
         S.u.m.trig = 1;
     for (i = 0; i < (uint32_t)n; i += CTL) {
         uint32_t m = (uint32_t)n - i < CTL ? (uint32_t)n - i : CTL;
         if (model) {
             px_string_blk_t B;
-            px_string_block(&B, &S.u.s, f0, st, br, dm, ac, bw, 0);
-            px_string_excite(&B, &S.u.s, ax, m);
+            px_string_block(&B, &S.u.str.s, f0, st, br, dm, ac, bw, 0);
+            px_string_excite(&B, &S.u.str.s, ax, m);
             if (exc)
                 for (k = 0; k < m; k++)
                     ax[k] = (int32_t)lrint(exc[i + k] * (1 << 20));
-            px_string_run(&B, &S.u.s, ax, y, m);
+            px_string_run(&B, &S.u.str.s, S.u.str.sline, ax, y, m);
         } else {
             px_modal_blk_t B;
             px_modal_block(&B, &S.u.m, f0, st, br, dm, ac, 0, bw);

@@ -112,26 +112,30 @@ static uint32_t mtab_rows(uint32_t t)                  /* .. and how many it has
  * midi_learn.c), LEARN CLEAR */
 static int menu_act(uint32_t row) { return row >= MI_VALUES || row == MI_LEARN || row == MI_LCLEAR; }
 #define MI_TCH(row) ((row) >= MI_TCH1 && (row) <= MI_TCH6)   /* (1.3) T1..T6 CHANNEL: 0..15, seq.c trk_midi_ch */
-/* the two-valued rows: a bit of ui_prefs (PREF_REC: of ui_rec_prefs, ui.c PREF_SCALE_LEDS) and its names (bit clear =
- * the default, bit set). A step up (a knob right,
- * OCT+) = ON on the ON / OFF rows (the switch's knob to the right; ANIM, USB SERIAL: their bit clears), else the
- * second name (STYLE LINE, USB LEVEL FIXED); a step down the other (menu_step) */
-typedef struct { uint8_t row; uint32_t bit; const char *name[2]; } menu_flag_t;
+/* the two-valued rows: a bit of ui_prefs (store 0), ui_rec_prefs (store 1), or MIDI_BYTE (store 2) and its name pair
+ * (bit clear = the default, bit set). A step up (a knob right, OCT+) = ON on the ON / OFF rows (the switch's knob to
+ * the right; ANIM, USB SERIAL: their bit clears), else the second name (USB LEVEL FIXED); a step down the other */
+typedef struct { uint8_t row, mask, meta; } menu_flag_t;   /* meta: bits 0..1 store (0 prefs, 1 rec, 2 midi), >>2 name pair */
+typedef struct { const char *name[2]; } menu_fname_t;
+static const menu_fname_t MF_NAMES[3] = {{{"OFF", "ON"}}, {{"ON", "OFF"}}, {{"MASTER", "FIXED"}}};
+#define MF(r, m, s, n) {(r), (uint8_t)(m), (uint8_t)((s) | ((n) << 2))}
 static const menu_flag_t MENU_FLAGS[] = {
-    {MI_CLKOUT, MO_CLOCK_OFF << 16, {"ON", "OFF"}},   /* (2.2) MIDI clock out from the internal clock (seq.c clock_out) */
-    {MI_PC, MIDI_PC_OFF << 16, {"ON", "OFF"}},
-    {MI_CCOUT, MO_CC_ON << 16, {"OFF", "ON"}},        /* (2.2) a knob's CC out (midi_learn.c cc_knob) */
-    {MI_THRU, MO_THRU_ON << 16, {"OFF", "ON"}},       /* (2.2) TRS IN to USB OUT ((SMK-37) USB IN to TRS OUT) */
-    {MI_LARGE, PREF_LARGE, {"OFF", "ON"}},            /* #15 / Discussion #80: ON, big knob labels and values (ui.c large_kind) */
-    {MI_ANIM, PREF_ANIM_OFF, {"ON", "OFF"}},          /* #46: OFF, values snap (ui_draw.c roll_note, ui_graph.c pr_follow) */
-    {MI_ACCEL, PREF_ACCEL, {"OFF", "ON"}},            /* #52: ui_input.c accel */
-    {MI_USB, PREF_USB_FIXED, {"MASTER", "FIXED"}},     /* fx.c fx_usb_fixed: FIXED, USB at the full level */
-    {MI_BPMLOCK, PREF_BPM_LOCK, {"OFF", "ON"}},        /* #58: ON, SELECT sets the tempo with GLO held only (ui_input.c) */
-    {MI_SERIAL, PREF_SERIAL_OFF, {"ON", "OFF"}},       /* #67: OFF, no serial console (usb_serial_apply) */
-    {MI_RESTORE, PREF_RESTORE_OFF, {"ON", "OFF"}},     /* 1.2, #130: OFF, no autosave, power-on as new (project.c) */
-    {MI_SCLLED, PREF_SCALE_LEDS, {"OFF", "ON"}},      /* 1.2, Discussion #127: ON, the keys show the scale (ui_input.c) */
-    {MI_KEEPS, PREF_KEEP_SENDS, {"OFF", "ON"}},       /* (2.5) ON: a sound load keeps the sends (params.c param_kept) */
+    MF(MI_CLKOUT, MO_CLOCK_OFF, 2, 1),                /* (2.2) MIDI clock out from the internal clock (seq.c clock_out) */
+    MF(MI_PC, MIDI_PC_OFF, 2, 1),
+    MF(MI_CCOUT, MO_CC_ON, 2, 0),                     /* (2.2) a knob's CC out (midi_learn.c cc_knob) */
+    MF(MI_THRU, MO_THRU_ON, 2, 0),                    /* (2.2) TRS IN to USB OUT ((SMK-37) USB IN to TRS OUT) */
+    MF(MI_LARGE, PREF_LARGE, 0, 0),                   /* #15 / Discussion #80: ON, big knob labels and values (ui.c large_kind) */
+    MF(MI_ANIM, PREF_ANIM_OFF, 0, 1),                 /* #46: OFF, values snap (ui_draw.c roll_note, ui_graph.c pr_follow) */
+    MF(MI_ACCEL, PREF_ACCEL, 0, 0),                   /* #52: ui_input.c accel */
+    MF(MI_USB, PREF_USB_FIXED, 0, 2),                 /* fx.c fx_usb_fixed: FIXED, USB at the full level */
+    MF(MI_BPMLOCK, PREF_BPM_LOCK, 0, 0),              /* #58: ON, SELECT sets the tempo with GLO held only (ui_input.c) */
+    MF(MI_SERIAL, PREF_SERIAL_OFF, 0, 1),             /* #67: OFF, no serial console (usb_serial_apply) */
+    MF(MI_RESTORE, PREF_RESTORE_OFF, 0, 1),           /* 1.2, #130: OFF, no autosave, power-on as new (project.c) */
+    MF(MI_SCLLED, PREF_SCALE_LEDS >> 8, 1, 0),        /* 1.2, Discussion #127: ON, the keys show the scale (ui_input.c) */
+    MF(MI_KEEPS, PREF_KEEP_SENDS >> 16, 2, 0),        /* (2.5) ON: a sound load keeps the sends (params.c param_kept) */
 };
+#undef MF
+static uint8_t *mf_byte(uint32_t s) { return s == 2u ? &MIDI_BYTE : s ? &ui_rec_prefs : &ui_prefs; }
 /* SPEAKER EQ (settings.lowcut, fx.c fx_lowcut): an EQ on the master for the small speaker, not a speaker switch
  * (#42: "OFF" read as the speaker off). FLAT is the old OFF (0, stored as before). The built-in speaker cannot be
  * turned off from the firmware (no amp enable or mute line is known); the EQ reaches
@@ -174,7 +178,7 @@ static void usb_serial_apply(void)
     usb_cdc_switch(FELUCCA_CDC_DEFAULT && !(ui_prefs & PREF_SERIAL_OFF));   /* (a FELUCCA_CDC_DEFAULT=0 build: off) */
 #endif
 }
-static const menu_flag_t *menu_flag(uint32_t row)
+static const menu_flag_t *mf_find(uint32_t row)
 {
     uint32_t i;
     for (i = 0; i < NELEM(MENU_FLAGS); i++)
@@ -182,27 +186,42 @@ static const menu_flag_t *menu_flag(uint32_t row)
             return &MENU_FLAGS[i];
     return 0;
 }
+static const menu_fname_t *menu_flag(uint32_t row) __attribute__((unused));
+static const menu_fname_t *menu_flag(uint32_t row)
+{
+    const menu_flag_t *f = mf_find(row);
+    return f ? &MF_NAMES[f->meta >> 2] : 0;
+}
 
 /* a row's value as 0..menu_n(row) - 1 in the order the menu steps it (LEDS: OFF DIM LO DIM HI INV, LEDS_MENU) */
+static const uint8_t MENU_N[MI_COUNT] = {
+    [MI_LOWCUT] = 3, [MI_RETURN] = 3, [MI_CLICK] = 3, [MI_CLKLVL] = 3, [MI_COUNTIN] = 3,
+    [MI_HOLD] = 4, [MI_SCROFF] = NELEM(SCROFF_N), [MI_CLOCK] = NELEM(N_CLOCK),
+    [MI_TUNE] = 101, [MI_SYNC] = 3, [MI_PPQN] = 24, [MI_CPU] = 1 + FELUCCA_CPU2,
+    [MI_TCH1] = 33, [MI_TCH2] = 33, [MI_TCH3] = 33, [MI_TCH4] = 33, [MI_TCH5] = 33, [MI_TCH6] = 33,
+    [MI_LEARN] = 1, [MI_LCLEAR] = 1, [MI_AUTOCH] = 17, [MI_REMOTE] = 17, [MI_NOTES] = 3,
+#if BOARD_SMK37
+    [MI_KVEL] = SMK_KV_N,
+#else
+    [MI_LEDS] = LEDS_COUNT,
+#endif
+};
 static uint32_t menu_n(uint32_t row)
 {
-    return row == MI_COLOR ? NPALETTES + (uint32_t)cpal_stored() :   /* ((Skiff #27) CUSTOM, while stored) */
-           row == MI_LOWCUT || row == MI_RETURN || (row >= MI_CLICK && row <= MI_COUNTIN) ? 3u :
-           row == MI_HOLD ? 4u : row == MI_LEDS ? LEDS_COUNT : row == MI_SCROFF ? NELEM(SCROFF_N) :
-           row == MI_CLOCK ? NELEM(N_CLOCK) : row == MI_TUNE ? 101u : row == MI_SYNC ? 3u : row == MI_PPQN ? 24u : row == MI_CPU ? 1u + FELUCCA_CPU2 :
-           MI_TCH(row) ? 33u : row == MI_LEARN || row == MI_LCLEAR ? 1u :
-           row == MI_AUTOCH || row == MI_REMOTE ? 17u : row == MI_NOTES ? 3u :
+    if (row == MI_COLOR)
+        return NPALETTES + (uint32_t)cpal_stored();   /* ((Skiff #27) CUSTOM, while stored) */
 #if BOARD_SMK37
-           row == MI_KVEL ? SMK_KV_N :
+    if (row == MI_LEDS)
+        return LEDS_COUNT;
 #endif
-           2u;
+    return row < MI_COUNT && MENU_N[row] ? MENU_N[row] : 2u;
 }
 static uint32_t menu_get(uint32_t row)
 {
-    const menu_flag_t *f = menu_flag(row);
+    const menu_flag_t *f = mf_find(row);
     uint32_t i = 0;
     if (f)
-        return ((ui_prefs | (uint32_t)ui_rec_prefs << 8 | (uint32_t)MIDI_BYTE << 16) & f->bit) != 0;
+        return (*mf_byte(f->meta & 3u) & f->mask) != 0;
     switch (row) {
     case MI_COLOR: return cpal_on() ? NPALETTES : settings.palette % NPALETTES;   /* ((Skiff #27) CUSTOM: last) */
     case MI_PHEAD: return ui_ph_line != 0;
@@ -238,94 +257,87 @@ static uint32_t menu_get(uint32_t row)
 }
 static const char *menu_vname(uint32_t row, uint32_t v)
 {
-    const menu_flag_t *f = menu_flag(row);
+    static char buf[20] __attribute__((section(".pool")));
+    const menu_flag_t *f = mf_find(row);
+    const char *const *tab = 0;
     if (f)
-        return f->name[v & 1u];
+        return MF_NAMES[f->meta >> 2].name[v & 1u];
     switch (row) {
     case MI_COLOR: return v < NPALETTES ? UI_PALETTES[v].name : "CUSTOM";
     case MI_PHEAD: return v & 1u ? "LINE" : "THEME";
-    case MI_LOWCUT: return SPK_EQ[v % 3u];
-    case MI_HOLD: return HOLD_N[v & 3u];
-    case MI_CLICK: return CLICK_N[v % 3u];
-    case MI_CLKLVL: return CLKLVL_N[v % 3u];
-    case MI_COUNTIN: return COUNTIN_N[v % 3u];
-    case MI_SCROFF: return SCROFF_N[v % NELEM(SCROFF_N)];
+    case MI_LOWCUT: tab = SPK_EQ; break;
+    case MI_HOLD: tab = HOLD_N; break;
+    case MI_CLICK: tab = CLICK_N; break;
+    case MI_CLKLVL: tab = CLKLVL_N; break;
+    case MI_COUNTIN: tab = COUNTIN_N; break;
+    case MI_SCROFF: tab = SCROFF_N; break;
     case MI_LEDS: return LEDS_NAME[LEDS_MENU[v % LEDS_COUNT]];
-    case MI_CLOCK: return N_CLOCK[v % NELEM(N_CLOCK)];
+    case MI_CLOCK: tab = N_CLOCK; break;
     case MI_ROUTE:                                     /* ((1.3) CH1-6 with a track set elsewhere: TRACK) */
         if (!(v & 1u) && ((ui_mch(0) | ui_mch(1) | ui_mch(2) | ui_mch(3) | ui_mch(4) | ui_mch(5)) & 15u))
             return "TRACK";
-        return N_ROUTE[v & 1u];
+        tab = N_ROUTE;
+        break;
     case MI_NOTES: return v == 0u ? "OFF" : v == 1u ? "KEYS" : "ALL";
     case MI_LCLEAR: case MI_TCH1: case MI_TCH2: case MI_TCH3: case MI_TCH4: case MI_TCH5: case MI_TCH6:
-    case MI_AUTOCH: case MI_REMOTE: {
-        static char c[12] __attribute__((section(".pool")));  /* ((1.3) "CH 10"; LEARN CLEAR: "3 CC", "NONE"; (2.2) "OFF",
-                                                               * "CH 10 EXT") */
+    case MI_AUTOCH: case MI_REMOTE:
         if (row == MI_LCLEAR && !ml_count())
             return "NONE";
         if (row != MI_LCLEAR && !v)
             return "OFF";
-        str_cpy(c, row == MI_LCLEAR ? "" : "CH ", sizeof c);
-        fmt_int(c + str_len(c), row == MI_LCLEAR ? (int32_t)ml_count() : (int32_t)(v - 1u) % 16 + 1);
-        str_cpy(c + str_len(c), row == MI_LCLEAR ? " CC" : v > 16u ? " EXT" : "", sizeof c - str_len(c));
-        return c;
-    }
+        str_cpy(buf, row == MI_LCLEAR ? "" : "CH ", sizeof buf);
+        fmt_int(buf + str_len(buf), row == MI_LCLEAR ? (int32_t)ml_count() : (int32_t)(v - 1u) % 16 + 1);
+        str_cat(buf, row == MI_LCLEAR ? " CC" : v > 16u ? " EXT" : "", sizeof buf);
+        return buf;
     case MI_LEARN: return ui.ml.on ? "ON" : "";
 #if BOARD_SMK37
-    case MI_KVEL: return KVEL_N[v % SMK_KV_N];
+    case MI_KVEL: tab = KVEL_N; break;
 #endif
-    case MI_HINTS: case MI_SYNCINV: return v & 1u ? "OFF" : "ON";   /* (SYNC INVERT: ON 0, as HINTS) */
-    case MI_PREVIEW: return v & 1u ? "ON" : "OFF";
-    case MI_RETURN: return RET_N[v % 3u];
-    case MI_SYNC: return SYNC_N[v % 3u];
-    case MI_TUNE: case MI_CPU: case MI_PPQN: {        /* ((SYNC PPQN) "2") */                       /* "+12 CT"; the audio's share of each half-buffer ("14 %") */
-        static char b[20] __attribute__((section(".pool")));
+    case MI_HINTS: case MI_SYNCINV: tab = MF_NAMES[1].name; break;   /* (SYNC INVERT: ON 0, as HINTS) */
+    case MI_PREVIEW: tab = MF_NAMES[0].name; break;
+    case MI_RETURN: tab = RET_N; break;
+    case MI_SYNC: tab = SYNC_N; break;
+    case MI_TUNE: case MI_CPU: case MI_PPQN: {        /* ((SYNC PPQN) "2"; "+12 CT"; load "14 %") */
         int32_t c = row == MI_TUNE ? (int32_t)v - 50 : row == MI_PPQN ? (int32_t)v + 1 : (int32_t)ui_cpu;
-        b[0] = row == MI_TUNE && c > 0 ? '+' : 0;
-        b[1] = 0;
+        buf[0] = row == MI_TUNE && c > 0 ? '+' : 0;
+        buf[1] = 0;
 #if FELUCCA_CPU2
         if (row == MI_CPU) {                           /* ((Skiff 1.3) the cores, then the load: "2 CORES 9 %"; set
                                                         * another way than this power-on runs: "1 CORE: RESTART", and
                                                         * playing "1 CORE: STOP" (the settings are written stopped:
                                                         * a restart before would lose it) */
-            str_cpy(b, v ? "2 CORES" : "1 CORE", sizeof b);
+            str_cpy(buf, v ? "2 CORES" : "1 CORE", sizeof buf);
             if ((v != 0u) != (C1_ON() != 0)) {
-                str_cpy(b + str_len(b), transport_busy() ? ": STOP" : ": RESTART", sizeof b - str_len(b));
-                return b;
+                str_cat(buf, transport_busy() ? ": STOP" : ": RESTART", sizeof buf);
+                return buf;
             }
-            str_cpy(b + str_len(b), " ", sizeof b - str_len(b));
+            str_cat(buf, " ", sizeof buf);
         }
 #endif
-        fmt_int(b + str_len(b), c);
-        str_cpy(b + str_len(b), row == MI_TUNE ? " CT" : row == MI_PPQN ? "" : " %", sizeof b - str_len(b));
-        return b;
+        fmt_int(buf + str_len(buf), c);
+        str_cat(buf, row == MI_TUNE ? " CT" : row == MI_PPQN ? "" : " %", sizeof buf);
+        return buf;
     }
-    case MI_CLK: {                                     /* ((Skiff) "320 MHZ"; set another way than this power-on runs, as
+    case MI_CLK:                                       /* ((Skiff) "320 MHZ"; set another way than this power-on runs, as
                                                         * CPU's: ": RESTART" (playing ": STOP"), and 320 refused at boot
                                                         * (main.c; its header message said why): ": REFUSED" */
-        static char m[20] __attribute__((section(".pool")));
-        str_cpy(m, v ? "320 MHZ" : "360 MHZ", sizeof m);
+        str_cpy(buf, v ? "320 MHZ" : "360 MHZ", sizeof buf);
         if (CLK_MHZ() != (v ? 320u : 360u))
-            str_cpy(m + str_len(m), transport_busy() ? ": STOP" : v && clk320.state >= CLK_REFUSED ? ": REFUSED" :
-                    ": RESTART", sizeof m - str_len(m));
-        return m;
+            str_cat(buf, transport_busy() ? ": STOP" : v && clk320.state >= CLK_REFUSED ? ": REFUSED" :
+                    ": RESTART", sizeof buf);
+        return buf;
     }
-    }
-    return "";
+    return tab ? tab[v % menu_n(row)] : "";
 }
 /* set a row (v below menu_n(row)) and do what the menu does on a change: the palette, the EQ and USB LEVEL at once;
  * LARGE, ANIM, LEDS, HOLD, the flags are read where they are used, every frame;
  * USB SERIAL when the menu has closed (usb_serial_apply). Saved by the caller (menu_close, the editor) */
 static void menu_put(uint32_t row, uint32_t v)
 {
-    const menu_flag_t *f = menu_flag(row);
+    const menu_flag_t *f = mf_find(row);
     if (f) {
-        if (f->bit & PREF_MIDI)                        /* ((2.2) the ISR reads it at its next block) */
-            MIDI_BYTE = (uint8_t)(v ? MIDI_BYTE | f->bit >> 16 : MIDI_BYTE & ~(f->bit >> 16));
-        else if (f->bit & PREF_REC)
-            ui_rec_prefs = (uint8_t)(v ? ui_rec_prefs | f->bit >> 8 : ui_rec_prefs & ~(f->bit >> 8));
-        else
-            ui_prefs = (uint8_t)(v ? ui_prefs | f->bit : ui_prefs & ~f->bit);
+        uint8_t *p = mf_byte(f->meta & 3u);
+        *p = (uint8_t)(v ? *p | f->mask : *p & ~f->mask);
         fx_usb_fixed = (ui_prefs & PREF_USB_FIXED) != 0u;   /* (at once; every frame too: ui_input) */
         return;
     }
@@ -382,51 +394,42 @@ static void menu_put(uint32_t row, uint32_t v)
  * the calibration, the favourites and the music stay. Saved at once */
 static void settings_reset(void)
 {
+    static const uint8_t RST[][2] = {
+        {MI_COLOR, UI_SKIFF_INDEX}, {MI_CLICK, 0}, {MI_CLKLVL, 1}, {MI_COUNTIN, 0}, {MI_LEDS, 2},
+#if BOARD_SMK37
+        {MI_KVEL, SMK_KV_DYN},
+#endif
+        {MI_HOLD, HOLD_DEF}, {MI_LOWCUT, 0}, {MI_SCROFF, 3}, {MI_CLOCK, 0}, {MI_ROUTE, 0},
+        {MI_AUTOCH, 0}, {MI_REMOTE, 0}, {MI_TUNE, 50}, {MI_HINTS, 0}, {MI_PHEAD, 0},
+        {MI_PREVIEW, 0}, {MI_RETURN, RET_BAR},
+#if FELUCCA_CPU2
+        {MI_CPU, CPU2_DEFAULT},
+#endif
+        {MI_CLK, CPU2_DEFAULT},
+    };
     uint32_t i;
-    menu_put(MI_COLOR, UI_SKIFF_INDEX);
     ui_prefs = PREF_BPM_LOCK;
     fx_usb_fixed = 0;
     ui_rec_prefs &= (uint8_t)~(PREF_SCALE_LEDS >> 8);
-    menu_put(MI_CLICK, 0);
-    menu_put(MI_CLKLVL, 1);
-    menu_put(MI_COUNTIN, 0);
-    menu_put(MI_LEDS, 2);                              /* (LEDS_MENU: DIM HI) */
-#if BOARD_SMK37
-    menu_put(MI_KVEL, SMK_KV_DYN);
-#endif
-    menu_put(MI_HOLD, HOLD_DEF);
-    menu_put(MI_LOWCUT, 0);
-    menu_put(MI_SCROFF, 3);                            /* (30 MIN) */
-    menu_put(MI_CLOCK, 0);
-    menu_put(MI_ROUTE, 0);
+    MIDI_BYTE = 0;                                     /* ((2.2) NOTES OUT ALL, CLOCK OUT ON, CC OUT and THRU OFF; */
+    ui_sync = 0;                                       /* (NO SYNC, 2 PPQN, INVERT ON) */
     for (i = 0; i < NTRK; i++)                         /* ((1.3) T1..T6 on channels 1..6; nothing learned) */
         menu_put(MI_TCH1 + i, i + 1u);
-    MIDI_BYTE = 0;                                     /* ((2.2) NOTES OUT ALL, CLOCK OUT ON, CC OUT and THRU OFF; */
-    menu_put(MI_AUTOCH, 0);                            /* AUTO CHANNEL and REMOTE OFF) */
-    menu_put(MI_REMOTE, 0);
     ml_off();
     (void)ml_clear_all();
-    menu_put(MI_TUNE, 50);
-    ui_sync = 0;                                       /* (NO SYNC, 2 PPQN, INVERT ON) */
-    menu_put(MI_HINTS, 0);
-    menu_put(MI_PHEAD, 0);
-    menu_put(MI_PREVIEW, 0);
-    menu_put(MI_RETURN, RET_BAR);
-#if FELUCCA_CPU2
-    menu_put(MI_CPU, CPU2_DEFAULT);                    /* ((2.5) 2 CORES on the FM-1, 1 CORE on the SMK-37: ui.c) */
-#endif
-    menu_put(MI_CLK, CPU2_DEFAULT);                    /* ((2.7.1, #126) 320 MHZ with 2 CORES, 360 on the SMK-37) */
+    for (i = 0; i < NELEM(RST); i++)
+        menu_put(RST[i][0], RST[i][1]);
     settings_save();
 }
 /* the menu's step, any of KNOB 1..4 or OCT+ (s > 0) / OCT- (s < 0): the next / previous value, stopping at the ends;
  * THEME (MI_COLOR) wraps round its palettes. On an ON / OFF row up is ON (MENU_FLAGS) */
 static uint32_t menu_step(uint32_t row, int32_t s)
 {
-    const menu_flag_t *f = menu_flag(row);
+    const menu_flag_t *f = mf_find(row);
     uint32_t v = menu_get(row), n = menu_n(row);
-    if ((f && str_eq(f->name[0], "ON")) || row == MI_HINTS || row == MI_SYNCINV)   /* (ANIM, USB SERIAL, RESTORE LAST,
-                                                                                    * HINTS, SYNC INVERT: ON is their
-                                                                                    * value 0) */
+    if ((f && (f->meta >> 2) == 1u) || row == MI_HINTS || row == MI_SYNCINV)   /* (ANIM, USB SERIAL, RESTORE LAST,
+                                                                                * HINTS, SYNC INVERT: ON is their
+                                                                                * value 0) */
         s = -s;
     if (s > 0)
         return v + 1u < n ? v + 1u : row == MI_COLOR ? 0u : v;

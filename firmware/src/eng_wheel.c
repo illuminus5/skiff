@@ -69,19 +69,10 @@ static const uint32_t DRW_FOLD_LIM[DRW_NP] = {
     DRW_FOLD * 2u, DRW_FOLD / 3u * 2u, DRW_FOLD, DRW_FOLD / 2u, DRW_FOLD / 3u, DRW_FOLD / 4u, DRW_FOLD / 5u,
     DRW_FOLD / 6u, DRW_FOLD / 8u,
 };
+static const uint8_t DRW_NUM[DRW_NP] = {1, 3, 2, 4, 6, 8, 10, 12, 16};
 static inline uint32_t drw_ratio(uint32_t k, uint32_t x)
 {
-    switch (k) {
-    case 0: return x >> 1;
-    case 1: return x + (x >> 1);
-    case 2: return x;
-    case 3: return x << 1;
-    case 4: return x * 3u;
-    case 5: return x << 2;
-    case 6: return x * 5u;
-    case 7: return x * 6u;
-    default: return x << 3;
-    }
+    return (x * DRW_NUM[k]) >> 1;
 }
 
 /* rotor speeds as phase increments per block (CTL samples): Hz * CTL / FS * 2^32 */
@@ -92,16 +83,17 @@ static const int32_t DRW_ROT_SPD[2][3] = {
 };
 
 typedef struct {                 /* per part, once per block (wheel_block) */
-    int32_t g[DRW_NP];           /* bar gains, Q15, normalised */
-    int32_t pk, plev;            /* percussion: partial (DRW_NP = off), level Q15 */
-    uint32_t pdec;               /* its decay per block, Q16 */
-    int32_t clk;                 /* click level Q15 */
-    int32_t dg, dcomp;           /* drive gain, Q8; output compensation, Q8 (0 = no drive) */
     uint32_t rph[2];             /* rotor phases (0 high, 1 low) */
     int32_t rsp[2];              /* rotor speeds (phase increment per block) */
-    int32_t rwet;                /* rotary amount, Q15 (ramps on / off) */
-    int32_t am[2];               /* this block's amplitude, Q15, per rotor */
-    int32_t fm[2];               /* this block's pitch offset, Q16 of the increment, per rotor */
+    int16_t g[DRW_NP];           /* bar gains, Q15, normalised */
+    uint16_t pdec;               /* percussion decay per block, Q16 */
+    int16_t plev;                /* percussion level Q15 */
+    int16_t clk;                 /* click level Q15 */
+    int16_t dg, dcomp;           /* drive gain, Q8; output compensation, Q8 (0 = no drive) */
+    int16_t rwet;                /* rotary amount, Q15 (ramps on / off) */
+    int16_t am[2];               /* this block's amplitude, Q15, per rotor */
+    int16_t fm[2];               /* this block's pitch offset, Q16 of the increment, per rotor */
+    int8_t pk;                   /* percussion partial (DRW_NP = off) */
 } drw_trk_t;
 
 typedef struct {                 /* per voice */
@@ -118,7 +110,7 @@ static drw_trk_t drw_t[NPART];
 static uint32_t drw_part(const track_t *t) { return (uint32_t)(t - trk) % NPART; }
 
 /* the bar level 0..8 of partial k: the registration plus SUB / BODY / TOP */
-static int32_t drw_level(const int16_t *p, uint32_t k)
+static inline int32_t drw_level(const int16_t *p, uint32_t k)
 {
     int32_t d = DRW_REG[(uint32_t)p[P_E0] & 15u][k] - '0';
     d += k < 2u ? p[P_E1] : k < 4u ? p[P_E2] : p[P_E3];
@@ -143,33 +135,31 @@ static void wheel_block(track_t *t)
     if (perc == 1u || perc == 2u || perc == 5u || perc == 6u)
         norm = (norm * 23170u) >> 15;                   /* normal percussion: the bars -3 dB */
     for (k = 0; k < DRW_NP; k++)
-        T->g[k] = (int32_t)(((uint32_t)lv[k] * norm) >> 15);
-    T->pk = perc ? (int32_t)(3u + ((perc - 1u) & 1u)) : DRW_NP;   /* 2ND: 4', 3RD: 2 2/3' */
+        T->g[k] = (int16_t)(((uint32_t)lv[k] * norm) >> 15);
+    T->pk = (int8_t)(perc ? 3u + ((perc - 1u) & 1u) : DRW_NP);   /* 2ND: 4', 3RD: 2 2/3' */
     T->plev = perc == 3u || perc == 4u ? 12000 : 24000;
     T->pdec = perc >= 5u ? 65457u : 65219u;             /* tau 0.6 s / 0.15 s */
-    T->clk = p[P_E5] * 180;
+    T->clk = (int16_t)(p[P_E5] * 180);
     if (p[P_E6]) {                                      /* y = 6 / (2 + g) tanh(g x / 2) */
-        T->dg = 256 + p[P_E6] * 6;                      /* 1 .. 4 */
-        T->dcomp = (6 * 256 * 256) / (512 + T->dg);
+        T->dg = (int16_t)(256 + p[P_E6] * 6);           /* 1 .. 4 */
+        T->dcomp = (int16_t)((6 * 256 * 256) / (512 + T->dg));
     } else {
         T->dg = 0;
     }
     /* rotors: each speed eases to its target (high rotor tau ~0.37 s, low ~1.5 s) */
+    T->rwet = (int16_t)(T->rwet + (((rot ? 32767 : 0) - T->rwet) >> 5));   /* ~25 ms in or out */
     for (k = 0; k < 2u; k++) {
-        int32_t sp, c, sn, dep;
+        int32_t sp, c, sn, dep, am, fm;
         T->rsp[k] += (DRW_ROT_SPD[k][rot] - T->rsp[k]) >> (k ? 11 : 9);
         sp = T->rsp[k];
         T->rph[k] += (uint32_t)sp;
         sn = sine_i(T->rph[k]);
         c = sine_i(T->rph[k] + 0x40000000u);
         dep = k ? 7000 : 13000;                         /* AM depth: low rotor 21 %, high 40 % */
-        T->am[k] = 32767 - mulq15(dep, (32767 - c) >> 1);
-        T->fm[k] = (sn * (sp >> (k ? 17 : 16))) >> 15;  /* Doppler: +-0.5 % fast (high), +-0.2 % (low) */
-    }
-    T->rwet += ((rot ? 32767 : 0) - T->rwet) >> 5;      /* ~25 ms in or out */
-    for (k = 0; k < 2u; k++) {
-        T->am[k] = 32767 - mulq15(T->rwet, 32767 - T->am[k]);
-        T->fm[k] = mulq15(T->fm[k], T->rwet);
+        am = 32767 - mulq15(dep, (32767 - c) >> 1);
+        fm = (sn * (sp >> (k ? 17 : 16))) >> 15;        /* Doppler: +-0.5 % fast (high), +-0.2 % (low) */
+        T->am[k] = (int16_t)(32767 - mulq15(T->rwet, 32767 - am));
+        T->fm[k] = (int16_t)mulq15(fm, T->rwet);
     }
 }
 
@@ -220,16 +210,18 @@ static void wheel_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const
             continue;
         }
         if (g0 == g1) {
-            for (i = 0; i < n; i++) {
+            int32_t *ap = acc, *ae = acc + n;
+            for (; ap < ae; ap++) {
                 ph += inc;
-                acc[i] += (SINE[ph >> 22] * g1) >> 15;
+                *ap += (SINE[ph >> 22] * g1) >> 15;
             }
         } else {                                        /* gain ramp over the block (CTL = 32) */
+            int32_t *ap = acc, *ae = acc + n;
             int32_t gq = g0 << 5, dg = g1 - g0;
-            for (i = 0; i < n; i++) {
+            for (; ap < ae; ap++) {
                 ph += inc;
                 gq += dg;
-                acc[i] += (SINE[ph >> 22] * (gq >> 5)) >> 15;
+                *ap += (SINE[ph >> 22] * (gq >> 5)) >> 15;
             }
         }
         V->ph[k] = ph;
@@ -261,8 +253,11 @@ static void wheel_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const
         for (i = 0; i < n; i++)
             acc[i] = (softclip((acc[i] * dg) >> 9) * dcomp) >> 8;
     }
-    for (i = 0; i < n; i++)                             /* acc: Q15 with headroom to 4.0 */
-        out[i] += voice_amp2(acc[i] >> 1, m, i);
+    {
+        amp_ramp_t amp = amp_ramp_init(m);
+        for (i = 0; i < n; i++)                         /* acc: Q15 with headroom to 4.0 */
+            out[i] += voice_amp2_r(acc[i] >> 1, &amp);
+    }
 }
 
 static const preset_t WHEEL_PRESETS[] = {

@@ -48,13 +48,17 @@ enum { PM_MODAL, PM_STRING, PM_MEMB, PM_SYMP, PM_COUNT };
 static const int32_t PHYS_GAIN[PM_COUNT] = {28000, 12000, 90000, 12000};
 
 typedef struct {
-    uint8_t model;               /* PM_* the state belongs to */
     union {
         px_modal_t m;            /* MODAL, MEMB */
-        px_string_t s;
-        px_symp_t y;
+        struct {
+            px_string_t s;
+            int32_t sline[PX_SLINE];
+        } str;
+        px_symp_t y;             /* SYMP: y.s + sympathetic tail (overlaps str.sline) */
     } u;
+    uint16_t model;              /* PM_* the state belongs to */
 } phys_slot_t;
+
 
 
 static const char *const N_PHYS_MODEL[] = {"MODAL", "STRNG", "MEMB", "SYMP"};
@@ -103,17 +107,17 @@ static phys_slot_t *phys_slot_of(track_t *t, voice_t *v)
 /* a clean state for model md */
 static void phys_reset(phys_slot_t *S, uint32_t md, uint32_t seed)
 {
-    uint32_t i, *w = (uint32_t *)&S->u;
-    for (i = 0; i < sizeof S->u / 4u; i++)
-        w[i] = 0;
-    S->model = (uint8_t)md;
+    memset(&S->u, 0, sizeof S->u);
+    S->model = (uint16_t)md;
     seed |= 1u;
     switch (md) {
     case PM_STRING:
-    case PM_SYMP:                                        /* (the main string is the union's px_string_t) */
-        S->u.s.rng = seed;
-        S->u.s.src = 1u << 30;
+    case PM_SYMP: {
+        px_string_t *s = md == PM_STRING ? &S->u.str.s : &S->u.y.s;
+        s->rng = seed;
+        s->src = 1u << 30;
         break;
+    }
     default:
         S->u.m.rng = seed;
         break;
@@ -142,7 +146,7 @@ static void phys_note_on(track_t *t, voice_t *v)
         S->u.m.trig = 1;                                 /* a retrigger strikes the ringing body again */
         break;
     default:                                             /* STRNG, SYMP */
-        S->u.s.trig = 1;
+        (md == PM_STRING ? &S->u.str.s : &S->u.y.s)->trig = 1;
         break;
     }
 }
@@ -191,18 +195,18 @@ static void phys_render(track_t *t, voice_t *v, int32_t *out, uint32_t n, const 
     }
     case PM_STRING: {
         px_string_blk_t B;
-        px_string_block(&B, &S->u.s, f0, strc, brit, damp, acc, bow, pos * 516);   /* 0..1/2 period */
-        px_string_excite(&B, &S->u.s, ax, n);
-        px_string_run(&B, &S->u.s, ax, y, n);
+        px_string_block(&B, &S->u.str.s, f0, strc, brit, damp, acc, bow, pos * 516);   /* 0..1/2 period */
+        px_string_excite(&B, &S->u.str.s, ax, n);
+        px_string_run(&B, &S->u.str.s, S->u.str.sline, ax, y, n);
         break;
     }
     default: {                                           /* SYMP */
         px_string_blk_t B;
         uint32_t f[PX_NSYMP];
         phys_symp_pitches(t, m, f);
-        px_string_block(&B, &S->u.y.s, f0, 16384 - p[P_E6] * 129, brit, damp, acc, 0, 0);   /* BUZZ: STRC 0.25 .. 0 */
+        px_string_block(&B, &S->u.y.s, f0, 16384 - clamp(p[P_E6], 0, 127) * 129, brit, damp, acc, 0, 0);   /* BUZZ: STRC 0.25 .. 0 */
         px_string_excite(&B, &S->u.y.s, ax, n);
-        px_string_run(&B, &S->u.y.s, ax, y, n);
+        px_string_run(&B, &S->u.y.s, 0, ax, y, n);
         px_symp_block(&S->u.y, f, brit, damp, pos * 516);
         px_symp_run(&S->u.y, y, y, n);
         break;

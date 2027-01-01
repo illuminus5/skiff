@@ -76,14 +76,11 @@ static void upf_empty(void)
     upf.nslot = UP_SLOTS;
 }
 
+static uint32_t as_mix(uint32_t h, const void *p, uint32_t n);   /* (project.c) */
 static uint32_t upf_tag(const up_rec_t *r)       /* FNV-1a of the record without its name (bytes 4..15) */
 {
     const uint8_t *b = (const uint8_t *)r;
-    uint32_t h = 2166136261u, i;
-    for (i = 0; i < sizeof *r; i++)
-        if (i < 4u || i >= 16u)
-            h = (h ^ b[i]) * 16777619u;
-    return h;
+    return as_mix(as_mix(2166136261u, b, 4u), b + 16u, sizeof *r - 16u);
 }
 
 static int upf_fm6(uint32_t k) { return up_used(k) && up_rec(k)->engine == ENGI_FM6; }

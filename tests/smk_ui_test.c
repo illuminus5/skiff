@@ -971,6 +971,10 @@ int main(void)
 {
     int bad = 0;
     setvbuf(stdout, NULL, _IONBF, 0);
+    int colours = 1;
+    for (uint32_t k = 0; k < KB_N; ++k)
+        colours &= key_black(kb_semi(k)) == (int)((0x54Au >> (kb_bed(k) % 12u)) & 1u);
+    bad += check("key colour across three octaves", colours);
     bad += test_pad_modes();
     bad += test_pad_taps();
     bad += test_pad_colours();

@@ -91,7 +91,17 @@ static uint32_t st_sector(uint32_t obj, uint32_t copy)  /* flash offset of copy 
 }
 #endif
 
-static uint8_t st_buf[ST_PAYLOAD_MAX] __attribute__((aligned(4)));
+#define ST_BUF_SHARED 1
+static union {
+    uint8_t raw[ST_PAYLOAD_MAX];
+#ifdef MOTION_MAX   /* bank.c decodes one record in place. Standalone storage tests have no sequencer. */
+    struct { uint8_t record[1024]; step_t steps[NSTEP]; motion_store_t motion; } pattern;
+#endif
+} st_scratch __attribute__((aligned(4)));
+_Static_assert(sizeof st_scratch == ST_PAYLOAD_MAX, "storage scratch fits one payload");
+#define st_buf (st_scratch.raw)
+static uint8_t st_bk_bufc;
+static void st_buf_inval(void) { st_bk_bufc = 0; }
 
 static int st_head(uint32_t obj, uint32_t copy, st_hdr_t *h)   /* commit record valid: 0 */
 {
@@ -107,6 +117,7 @@ static int st_head(uint32_t obj, uint32_t copy, st_hdr_t *h)   /* commit record 
 
 static int st_body(uint32_t obj, uint32_t copy, const st_hdr_t *h)   /* payload -> st_buf, CRC ok: 0 */
 {
+    st_buf_inval();
     if (st_read(st_sector(obj, copy) + ST_PAYLOAD_OFF, st_buf, h->len) || st_crc32(st_buf, h->len) != h->crc)
         return -1;
     return 0;
@@ -117,22 +128,17 @@ static int st_body(uint32_t obj, uint32_t copy, const st_hdr_t *h)   /* payload 
  * is left in st_buf); *h gets its header. */
 static int st_current(uint32_t obj, st_hdr_t *h)
 {
-    st_hdr_t a, b;
-    int va = st_head(obj, 0, &a) == 0, vb = st_head(obj, 1, &b) == 0;
-    if (vb && (!va || (b.seq != a.seq && b.seq - a.seq < 0x80000000u))) {
-        if (st_body(obj, 1, &b) == 0) {
-            *h = b;
-            return 1;
+    st_hdr_t hd[2];
+    int v[2], i, first;
+    v[0] = st_head(obj, 0, &hd[0]) == 0;
+    v[1] = st_head(obj, 1, &hd[1]) == 0;
+    first = v[1] && (!v[0] || (hd[1].seq != hd[0].seq && hd[1].seq - hd[0].seq < 0x80000000u));
+    for (i = 0; i < 2; i++) {
+        int c = first ^ i;
+        if (v[c] && st_body(obj, (uint32_t)c, &hd[c]) == 0) {
+            *h = hd[c];
+            return c;
         }
-        vb = 0;
-    }
-    if (va && st_body(obj, 0, &a) == 0) {
-        *h = a;
-        return 0;
-    }
-    if (vb && st_body(obj, 1, &b) == 0) {
-        *h = b;
-        return 1;
     }
     return -1;
 }
@@ -140,12 +146,10 @@ static int st_current(uint32_t obj, st_hdr_t *h)
 /* load the whole object into dst; returns its length, or -1 if it does not fit */
 static int st_load(uint32_t obj, void *dst, uint32_t max)
 {
-    uint32_t i;
     st_hdr_t h;
     if (obj >= OBJ_COUNT || st_current(obj, &h) < 0 || h.len > max)
         return -1;
-    for (i = 0; i < h.len; i++)
-        ((uint8_t *)dst)[i] = st_buf[i];
+    memcpy(dst, st_buf, h.len);
     return (int)h.len;
 }
 
@@ -162,8 +166,8 @@ static int st_save_to(uint32_t obj, const void *src, uint32_t len, int to)
     if (to < 0)
         to = cur == 0 ? 1 : 0;                        /* write the other copy */
     base = st_sector(obj, (uint32_t)to);
-    for (off = 0; off < len; off++)
-        st_buf[off] = ((const uint8_t *)src)[off];    /* the driver wants RAM sources */
+    st_buf_inval();
+    memcpy(st_buf, src, len);                         /* the driver wants RAM sources */
     if ((rc = st_erase(base)) != 0)
         return rc;
     for (off = 0; off < len; off += 256u) {
@@ -221,13 +225,7 @@ static int st_stock_tagged(void)
 {
     static const uint8_t TAG[8] = {'u', 's', 'r', 'd', 'a', 't', 'a', 0};
     uint8_t t[8];
-    uint32_t i;
-    if (st_read(FL_STOCKTAG_OFF, t, 8))
-        return 0;
-    for (i = 0; i < 8u; i++)
-        if (t[i] != TAG[i])
-            return 0;
-    return 1;
+    return !st_read(FL_STOCKTAG_OFF, t, 8) && !memcmp(t, TAG, 8);
 }
 static int st_stock_intact(void)                /* the marker over the stock layout */
 {
@@ -263,18 +261,14 @@ static void st_owner_tag(uint8_t *want)         /* the tag this build writes: 16
 static void st_owner_check(void)
 {
     uint8_t tag[16], want[16], m[4];
-    uint32_t i, erased = 1, ours = 1, s;
+    uint32_t i, erased = 1, s;
     st_owner_tag(want);
     if (!st_stock_intact())
         st_stock_release();                     /* the marker over anything but the stock mapping: let it rebuild */
-    if (st_read(ST_OWNER_OFF, tag, 16))
+    if (st_read(ST_OWNER_OFF, tag, 16) || !memcmp(tag, want, 16))
         return;
-    for (i = 0; i < 16u; i++) {                 /* (16 bytes, not a string: a 7-letter family has no NUL) */
+    for (i = 0; i < 16u; i++)                   /* (16 bytes, not a string: a 7-letter family has no NUL) */
         erased &= tag[i] == 0xFFu;
-        ours &= tag[i] == want[i];
-    }
-    if (ours)
-        return;
     if (!erased || !FELUCCA_DATA_UNTAGGED_OK) {     /* not ours (or untagged data): clear it */
         for (s = 0; s < ST_SMK_SECTORS; s++)
             st_erase(ST_SMK_BASE + s * ST_SECTOR);

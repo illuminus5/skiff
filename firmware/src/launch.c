@@ -21,6 +21,10 @@
 enum { LAUNCH_LOOP, LAUNCH_BAR, LAUNCH_BEAT, LAUNCH_NOW, LAUNCH_N };
 static const uint8_t LAUNCH_TIME[5] = {P_SLEN, P_SDIV, P_SSWING, P_SGATE, P_DIR};
 typedef struct {
+    uint32_t at;                                   /* BAR / BEAT: the launch_steps (a beat's, a bar's) it comes in on */
+    step_t step[NSTEP];                            /* the pattern (after the swap: the one it replaced) */
+    motion_store_t motion;                         /* .. its automation and locks (place: the track's), its on bit */
+    int8_t time[5];                                /* .. its LEN DIV SWING GATE DIR */
     volatile uint8_t armed;                        /* staged, waiting for its launch point (set last; the ISR clears) */
     volatile uint8_t done;                         /* swapped in (the ISR; the main loop keeps what went out, clears it) */
     uint8_t slot, mode;                            /* the entry (the track's list: bank.c), LAUNCH_* */
@@ -31,10 +35,6 @@ typedef struct {
     uint8_t same;                                  /* ((2.0.3, #71) 1: the pattern the track is on (bank.c stage_entry):
                                                     * the swap leaves the track its own steps, timing and automation,
                                                     * edited since this copy was made; the entry's sound and a new pass */
-    uint32_t at;                                   /* BAR / BEAT: the launch_steps (a beat's, a bar's) it comes in on */
-    step_t step[NSTEP];                            /* the pattern (after the swap: the one it replaced) */
-    int16_t time[5];                               /* .. its LEN DIV SWING GATE DIR */
-    motion_store_t motion;                         /* .. its automation and locks (place: the track's), its on bit */
 } launch_t;
 static launch_t launch_q[NTRK] __attribute__((section(".pool")));
 static motion_event_t launch_in[MOTION_MAX] __attribute__((section(".pool")));   /* (the swap's: off the ISR stack) */
@@ -50,7 +50,7 @@ static uint32_t mute_at[NTRK];
  * renders on pe_old, the notes after the fade), not by a call of engine_block (its second caller tripled the ISR's
  * static cost) */
 typedef struct {
-    int16_t p[P_COUNT];
+    int8_t p[P_COUNT];
     uint8_t f6[FP_SIZE + 1u];
     uint8_t eng, preset, user, kit, fm6;
 } esnd_t;
@@ -73,7 +73,7 @@ static __attribute__((noinline)) void esnd_put(track_t *t, const esnd_t *s)
     }
     drum_mute[k] = 0;                              /* (the lanes' mutes go with the sound) */
     trk_all_off(t);                                /* (MONO / POLY may change: what sounds let go) */
-    memcpy(motion_base[k], t->p, sizeof t->p);
+    motion_base_copy(k, t->p);
     if (t->eng_req != t->engine) {
         t->xf_on = 1;
         t->xf = XF_BLOCKS;
@@ -157,7 +157,7 @@ static __attribute__((noinline)) void launch_swap(track_t *t)
         for (i = 0; i < 5u; i++) {
             int16_t v = t->p[LAUNCH_TIME[i]];
             t->p[LAUNCH_TIME[i]] = q->time[i];
-            q->time[i] = v;
+            q->time[i] = (int8_t)v;
         }
     }
     if (q->snd)
@@ -187,7 +187,7 @@ static void launch_drop(void)
  * inlined: seq_tick's step loop keeps its shape (tests/target_budget.py) */
 static __attribute__((noinline)) int launch_step(track_t *t, uint32_t len, uint32_t period)
 {
-    uint32_t k = (uint32_t)(t - trk), now = launch_q[k].mode == LAUNCH_NOW;
+    uint32_t k = trk_index(t), now = launch_q[k].mode == LAUNCH_NOW;
     if (mute_arm[k] && launch_here(t, len, period, mute_mode[k], mute_at[k])) {
         t->p[P_MUTE] = (int16_t)(mute_arm[k] - 1u);
         mute_arm[k] = 0;

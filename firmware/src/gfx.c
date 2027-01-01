@@ -10,21 +10,27 @@
  * cv_text takes the phase that puts it within a phase step of its true place. Blending uses a 16-entry
  * ramp per (ink, background) pair, cached, so a pixel costs a nibble read and a store. Colours come from the theme tokens. */
 typedef struct { uint16_t off, adv; int8_t bx; uint8_t by, bw, bh; } aag_t;
+typedef struct { uint16_t off, box; } aagc_t;
 typedef struct {
     uint8_t h, asc, first, last, nex;   /* line height, baseline; ASCII range; extras */
-    uint16_t nk;                        /* kerning pairs */
-    const aag_t *g;
+    uint8_t adv0;                       /* base advance added to adv[] (0 for S/M/pixel/probe) */
+    const aag_t *g;                     /* unpacked glyph table (tests/theme_test.c probe; 0 for compact faces) */
     const uint8_t *data;
-    const uint16_t *kkey;               /* a << 8 | b, sorted */
-    const int8_t *kd;                   /* 1/16 px */
+    const uint8_t *kern;                /* GPOS class-based CSR kerning blob, or 0 */
+    const uint8_t *adv;                 /* per-glyph advance - adv0 (AA faces), or 0 */
     const uint8_t *ex;                  /* codes of the extra glyphs */
     uint8_t psh;                        /* log2 of the phases per glyph: g[i << psh] .. g[(i << psh) + phases - 1] */
-    const uint8_t *hc;                  /* data's Huffman code (cv_alpha_hc), 0 = 2 px per byte (cv_alpha) */
+    const uint8_t *hc;                  /* data's Huffman code (cv_alpha_hc), 0 = raw / pixel */
     uint8_t sc;                         /* (Skiff 2.0) a pixel face (cv_alpha_px): its scale 1..3, | PX_BOLD; 0 = Barlow */
+    const void *gc;                     /* compact glyph table: aagc_t* (AA) or uint8_t* 3 B/glyph (pixel) */
 } aafont_t;
 #define PX_BOLD 0x80u
 typedef struct { const char *name; uint16_t bg, surf, text, theme, accent; } ui_pal_t;
+#ifdef GFX_HOOK_ALIGN
 typedef struct { uint16_t off; uint8_t w; const char *label; } kc_t;
+#else
+typedef struct { const char *label; } kc_t;
+#endif
 #include "ui_fonts.h"                   /* AF_S 12 px / 400, AF_M 15 px / 500, AF_L 28 px / 600 */
 #include "ui_pixfont.h"                 /* (Skiff) THEME CRYPT's pixel faces AF_S_PX .. (tools/gen_pixel_font.py) */
 #include "ui_palettes.h"
@@ -132,7 +138,7 @@ static struct { const aafont_t *const *f; const uint8_t (*cap)[2]; } uf = {UF_FA
 #define AL_N(n) ((uint32_t)(n) << 8)
 
 #define CV_MAX (240u * 138u)      /* the graph strip is 240 x 124 ((Skiff) BLOCKS: the panel 138, its footer one line) */
-static uint16_t cv_px[CV_MAX] __attribute__((section(".pool")));
+static _Alignas(4) uint16_t cv_px[CV_MAX] __attribute__((section(".pool")));
 static uint32_t cv_w, cv_h;
 static uint16_t cv_bg;           /* what cv_begin cleared the canvas to */
 static uint8_t cv_scroll;        /* 1: drawing a scrolled view (its text may run past the canvas) */
@@ -143,15 +149,13 @@ static uint8_t cv_flip;          /* cv_alpha_hc: the cell mirrored left <-> righ
 #define RGB(r, g, b) ((uint16_t)((((r) >> 3) << 11) | (((g) >> 2) << 5) | ((b) >> 3)))
 
 /* ------------------------------------------------------------- theme --- */
-/* Five stored colours per palette, the rest derived with fixed blends (tools/gen_ui_palettes.py) */
+/* Five stored colours per palette, the rest derived with fixed blends (tools/gen_ui_palettes.py)
+ * Theme flags live at offsets < 64 for compact loads across UI branches; bg..accent and surf..trk stay contiguous. */
 static struct {
+    uint8_t crypt, neon, quark, skiff, light;   /* (Skiff) THEME CRYPT/NEON/QUARK/SKIFF flags + light-BG flag */
     uint16_t bg, surf, text, theme, accent;
     uint16_t mid, dim, line, sel, tint, ink, rec, raise, key, lane, grid;
     uint16_t trk[UI_NTRK];       /* the tracks' colours (UI_TRACKS; a palette without its own: THEME) */
-    uint8_t light, crypt, neon;  /* (Skiff) THEME CRYPT, its own font and widgets (C2, C3); NEON, CRYPT's font and its
-                                  * own widgets (design/mock_neon.py) */
-    uint8_t quark;               /* (Skiff) THEME QUARK: Skiff's font, its own widgets (design/mock_quark.py) */
-    uint8_t skiff;               /* (2.5) THEME SKIFF: its scope the logo's sea (ui_graph.c sk_sea) */
     uint32_t gen;                /* bumped by palette_set (the text ramps follow) */
 } ux;
 /* The look (Skiff, DESIGN.md: BLOCKS; U2: the only one, FLAT and LINE retired): SURF tiles with square corners on the
@@ -246,10 +250,13 @@ static int palette_stored_ok(uint32_t v)
 static inline uint16_t swap16(uint32_t c) { return (uint16_t)(((c >> 8) & 0xFFu) | ((c & 0xFFu) << 8)); }
 
 /* ------------------------------------------------------------ canvas --- */
+typedef uint32_t u32_alias_t __attribute__((may_alias));
 static void cv_begin(uint32_t w, uint32_t h, uint16_t bg)
 {
-    uint32_t i, n;
+    uint32_t i, n, n2;
     uint16_t s = swap16(bg);
+    uint32_t s32 = (uint32_t)s | ((uint32_t)s << 16);
+    u32_alias_t *p32 = (u32_alias_t *)(void *)cv_px;
     if (w * h > CV_MAX)
         h = CV_MAX / w;
     lcd_sync();                     /* the last blit may still read cv_px */
@@ -261,8 +268,11 @@ static void cv_begin(uint32_t w, uint32_t h, uint16_t bg)
     cv_bg = bg;
     HI_BEGIN(w, h, bg);
     n = w * h;
-    for (i = 0; i < n; i++)
-        cv_px[i] = s;
+    n2 = n >> 1;
+    for (i = 0; i < n2; i++)
+        p32[i] = s32;
+    if (n & 1u)
+        cv_px[n - 1u] = s;
 }
 
 /* (Skiff N3) THEME NEON's dialog: the page redrawn under it paused like a tape, every other screen row darker */
@@ -270,10 +280,23 @@ static uint8_t cv_vhs;
 static void cv_vhs_rows(uint32_t y, uint32_t r0)
 {
     uint32_t r, i;
-    for (r = r0; cv_vhs && r < cv_h; r++)
-        if ((y + r) & 1u)
-            for (i = 0; i < cv_w; i++)
-                cv_px[r * cv_w + i] = swap16(ux_mix(swap16(cv_px[r * cv_w + i]), ux.bg, 55));
+    uint16_t last_in, last_out;
+    if (!cv_vhs || r0 >= cv_h || !cv_w)
+        return;
+    last_in = cv_px[r0 * cv_w];
+    last_out = swap16(ux_mix(swap16(last_in), ux.bg, 55));
+    for (r = r0; r < cv_h; r++)
+        if ((y + r) & 1u) {
+            uint16_t *row = cv_px + r * cv_w;
+            for (i = 0; i < cv_w; i++) {
+                uint16_t p = row[i];
+                if (p != last_in) {
+                    last_in = p;
+                    last_out = swap16(ux_mix(swap16(p), ux.bg, 55));
+                }
+                row[i] = last_out;
+            }
+        }
 }
 
 static void cv_blit(uint32_t x, uint32_t y)
@@ -338,12 +361,19 @@ static void cv_line(int32_t x0, int32_t y0, int32_t x1, int32_t y1, uint16_t c)
     int32_t dx = x1 > x0 ? x1 - x0 : x0 - x1, sx = x0 < x1 ? 1 : -1;
     int32_t dy = y1 > y0 ? y0 - y1 : y1 - y0, sy = y0 < y1 ? 1 : -1;
     int32_t err = dx + dy, guard = 2000;
+    const uint32_t cw = cv_w, ch = cv_h;
+    const uint16_t sc = swap16(c), sbg = swap16(cv_bg);
+    const uint8_t glow = cv_glow;
     HI_LINE(x0, y0, x1, y1, c);
+    y0 += cv_oy;
+    y1 += cv_oy;
     while (guard--) {                       /* bounded: a line is never longer than 480 px */
         int32_t e2 = 2 * err;               /* both tests use the same error value */
-        if (!cv_glow || ((uint32_t)x0 < cv_w && (uint32_t)(y0 + cv_oy) < cv_h &&
-                         cv_px[(uint32_t)(y0 + cv_oy) * cv_w + (uint32_t)x0] == swap16(cv_bg)))
-            cv_pset(x0, y0, c);
+        if ((uint32_t)x0 < cw && (uint32_t)y0 < ch) {
+            uint16_t *p = &cv_px[(uint32_t)y0 * cw + (uint32_t)x0];
+            if (!glow || *p == sbg)
+                *p = sc;
+        }
         if (x0 == x1 && y0 == y1)
             break;
         if (e2 >= dy) {
@@ -424,9 +454,12 @@ static struct {
 
 static const uint16_t *ramp(uint16_t fg, uint16_t bg)
 {
-    static const uint8_t SH[3] = {11, 5, 0}, MK[3] = {31, 63, 31};
     const uint8_t *cv = ux.light ? CURVE_LIGHT : CURVE_DARK;
-    uint32_t i, a, k;
+    int32_t br = bg >> 11, bgc = (bg >> 5) & 63, bb = bg & 31;
+    int32_t dr = (int32_t)(fg >> 11) - br;
+    int32_t dg = (int32_t)((fg >> 5) & 63) - bgc;
+    int32_t db = (int32_t)(fg & 31) - bb;
+    uint32_t i, a, n;
     uint16_t *v;
     GFX_HOOK_INK(fg, bg);
     if (rc.gen != ux.gen) {
@@ -437,20 +470,21 @@ static const uint16_t *ramp(uint16_t fg, uint16_t bg)
         if (rc.fg[i] == fg && rc.bg[i] == bg)
             return rc.v[i];
     i = rc.next;
-    rc.next = (uint8_t)((i + 1u) % NRAMP);
+    n = i + 1u;
+    if (n == NRAMP)
+        n = 0;
+    rc.next = (uint8_t)n;
     if (rc.n < NRAMP)
         rc.n++;
     rc.fg[i] = fg;
     rc.bg[i] = bg;
     v = rc.v[i];
     for (a = 0; a < 16u; a++) {
-        uint32_t out = 0;
         int32_t w = cv[a];
-        for (k = 0; k < 3u; k++) {
-            int32_t x = (bg >> SH[k]) & MK[k], y = (fg >> SH[k]) & MK[k];
-            out |= (uint32_t)(x + (((y - x) * w + 128) >> 8)) << SH[k];
-        }
-        v[a] = swap16(out);
+        uint32_t r = (uint32_t)(br + ((dr * w + 128) >> 8));
+        uint32_t g = (uint32_t)(bgc + ((dg * w + 128) >> 8));
+        uint32_t b = (uint32_t)(bb + ((db * w + 128) >> 8));
+        v[a] = swap16((r << 11) | (g << 5) | b);
     }
     return v;
 }
@@ -486,112 +520,143 @@ static void cv_fx_on(int32_t y, const aafont_t *f, int chrome)   /* y: the text'
 static void cv_fx_off(void) { cv_fx.on = 0; }
 
 /* w x h nibbles, rows back to back, at canvas (x, y) */
+static inline uint32_t nib(const uint8_t *d, uint32_t k) { return (d[k >> 1] >> ((k & 1u) ? 0 : 4)) & 15u; }
 static void cv_alpha(int32_t x, int32_t y, uint32_t w, uint32_t h, const uint8_t *d, const uint16_t *rv)
 {
-    uint32_t k = 0, gx, gy;
+    const uint32_t cw = cv_w;
+    int32_t gx0 = x < 0 ? -x : 0;
+    int32_t gx1 = x + (int32_t)w > (int32_t)cw ? (int32_t)cw - x : (int32_t)w;
+    uint32_t k = 0, gy;
     y += cv_oy;
     HI_BITMAP(x, y, (int32_t)w, (int32_t)h);
-    for (gy = 0; gy < h; gy++) {
-        int32_t py = y + (int32_t)gy;
-        uint16_t *row;
-        if (py < cv_cy0 || py >= cv_cy1) {
-            k += w;
-            continue;
-        }
-        row = cv_px + (uint32_t)py * cv_w;
-        for (gx = 0; gx < w; gx++, k++) {
-            uint32_t v = (d[k >> 1] >> ((k & 1u) ? 0 : 4)) & 15u;
-            int32_t px = x + (int32_t)gx;
-            if (v && (uint32_t)px < cv_w)
-                row[px] = rv[v];
+    if (gx0 < gx1) {
+        for (gy = 0; gy < h; gy++, k += w) {
+            int32_t py = y + (int32_t)gy, gx;
+            uint16_t *row;
+            if (py < cv_cy0 || py >= cv_cy1)
+                continue;
+            row = cv_px + (uint32_t)py * cw;
+            for (gx = gx0; gx < gx1; gx++) {
+                uint32_t v = nib(d, k + (uint32_t)gx);
+                if (v)
+                    row[(uint32_t)(x + gx)] = rv[v];
+            }
         }
     }
     HI_BITMAP_END();
     GFX_HOOK_PIXELS(w * h);
 }
 
-/* (Skiff 2.0) a pixel face's glyph, its box w x h: S's 1x pixels (tools/gen_pixel_font.py) drawn sc & 3 times their
- * size and, PX_BOLD, each doubled to the right (a column wider); NEON's slant and chrome (cv_fx) */
-static uint32_t nib(const uint8_t *d, uint32_t k) { return (d[k >> 1] >> ((k & 1u) ? 0 : 4)) & 15u; }
-static void cv_alpha_px(int32_t x, int32_t y, uint32_t w, uint32_t h, const uint8_t *d, const uint16_t *rv, uint32_t sc)
+/* (Skiff 2.0) a pixel face's glyph, its box w x h: S's 1-bpp MSB-first pixels (tools/gen_pixel_font.py) drawn sc & 3
+ * times their size and, PX_BOLD, each doubled to the right (a column wider); NEON's slant and chrome (cv_fx) */
+static inline uint32_t px_bit(const uint8_t *d, uint32_t b) { return (d[b >> 3] >> (7u - (b & 7u))) & 1u; }
+static void cv_alpha_px(int32_t x, int32_t y, uint32_t w, uint32_t h, const uint8_t *d, uint32_t bit_off,
+                        const uint16_t *rv, uint32_t sc)
 {
-    const uint32_t s = sc & 3u, b = sc >> 7, sw = (w - b) / s;
-    uint32_t gx, gy;
+    const uint32_t s = sc & 3u, b = sc >> 7, sw = (w - b) / s, cw = cv_w;
+    uint32_t gx, gy, sy_rem = s, row_bit = bit_off;
     y += cv_oy;
     HI_BITMAP(x, y, (int32_t)w + (cv_fx.on ? FX_ROWS : 0), (int32_t)h);   /* (NEON's slant: wider) */
     for (gy = 0; gy < h; gy++) {
-        int32_t py = y + (int32_t)gy, sh = 0;
-        uint32_t k = gy / s * sw;
-        uint16_t *row, c = 0;
-        if (py < cv_cy0 || py >= cv_cy1)
-            continue;
-        row = cv_px + (uint32_t)py * cv_w;
-        if (cv_fx.on) {                              /* ((Skiff N2) NEON: slanted, chrome) */
-            sh = py < cv_fx.base ? (cv_fx.base - 1 - py) / 3 : 0;
-            c = cv_fx.col[py < cv_fx.top ? 0 : py - cv_fx.top < FX_ROWS ? py - cv_fx.top : FX_ROWS - 1];
+        int32_t py = y + (int32_t)gy;
+        if (py >= cv_cy0 && py < cv_cy1) {
+            uint16_t *row = cv_px + (uint32_t)py * cw;
+            int32_t sh = 0;
+            uint16_t fg = rv[15];
+            uint32_t sx = 0, sx_rem = s;
+            if (cv_fx.on) {                              /* ((Skiff N2) NEON: slanted, chrome) */
+                uint16_t c = cv_fx.col[py < cv_fx.top ? 0 : py - cv_fx.top < FX_ROWS ? py - cv_fx.top : FX_ROWS - 1];
+                sh = py < cv_fx.base ? (cv_fx.base - 1 - py) / 3 : 0;
+                if (c)
+                    fg = c;
+            }
+            for (gx = 0; gx < w; gx++) {
+                int32_t px = x + (int32_t)gx + sh;
+                if ((uint32_t)px < cw) {
+                    uint32_t v = (sx < sw ? px_bit(d, row_bit + sx) : 0u) |
+                                 (b && sx ? px_bit(d, row_bit + sx - 1u) : 0u);
+                    if (v)
+                        row[px] = fg;
+                }
+                if (--sx_rem == 0u) {
+                    sx_rem = s;
+                    sx++;
+                }
+            }
         }
-        for (gx = 0; gx < w; gx++) {
-            uint32_t i = gx / s, v = (i < sw ? nib(d, k + i) : 0u) | (b && gx ? nib(d, k + i - 1u) : 0u);
-            int32_t px = x + (int32_t)gx + sh;
-            if (v && (uint32_t)px < cv_w)
-                row[px] = c ? c : rv[v];
+        if (--sy_rem == 0u) {
+            sy_rem = s;
+            row_bit += sw;
         }
     }
     HI_BITMAP_END();
     GFX_HOOK_PIXELS(w * h);
 }
 
-/* the same from a glyph's Huffman-coded bit stream (tools/gen_aa_font.py huff_pack): canonical codes, MSB
+/* the same from a glyph's Huffman-coded bit stream (tools/gen_aa_font.py huff_build): canonical codes, MSB
  * first; hc = the number of codes of each length 1..15, then the symbols in code order, each a value and
- * its repeat count ((count - 1) << 4 | value: runs of zeros and 15s). Codes of up to 8 bits come from a
- * 256-entry table made once per font in RAM (symbol | length << 8; 0 = a longer code: bit by bit). The
- * stream is read in order, so rows outside the clip are decoded and dropped; a run spans rows */
-#define HC_FONTS 3                       /* the codes: the faces M and L (gen_aa_font.py HUFF), the icons (AI_HC) */
-static struct { const uint8_t *hc; uint16_t lut[256]; } hc_tab[HC_FONTS];
-static const uint16_t *hc_lut(const uint8_t *hc)
+ * its repeat count ((count - 1) << 4 | value: runs of zeros and 15s). A seven-bit prefix resolves the common symbols
+ * directly (symbol | length << 8). For longer codes resume canonical decoding at bit eight,
+ * using the first code and symbol index of that length. */
+#define HC_FONTS 2                       /* the two shared codes: all AA fonts (AF_HC) and all icons (AI_HC) */
+#define HC_BITS 7u
+typedef struct {
+    const uint8_t *hc;
+    uint16_t lut[1u << HC_BITS], first, idx;
+} hc_table_t;
+static hc_table_t hc_tab[HC_FONTS];
+static const hc_table_t *hc_lut(const uint8_t *hc)
 {
     uint32_t k, len, code = 0, sym = 15, i;
     for (k = 0; k < HC_FONTS - 1u && hc_tab[k].hc && hc_tab[k].hc != hc; k++)
         ;
-    if (hc_tab[k].hc != hc) {                        /* (more fonts than slots: the last slot is rebuilt) */
-        hc_tab[k].hc = hc;
-        for (i = 0; i < 256u; i++)
-            hc_tab[k].lut[i] = 0;
-        for (len = 1; len <= 8u; len++, code <<= 1)
+    hc_table_t *tab = &hc_tab[k];
+    if (tab->hc != hc) {                             /* (more codes than slots: the last slot is rebuilt) */
+        tab->hc = hc;
+        memset(tab->lut, 0, sizeof tab->lut);
+        for (len = 1; len <= HC_BITS; len++, code <<= 1)
             for (i = 0; i < hc[len - 1u]; i++, code++, sym++) {
-                uint32_t a = code << (8u - len), n = 1u << (8u - len);
+                uint32_t a = code << (HC_BITS - len), n = 1u << (HC_BITS - len);
                 while (n--)
-                    hc_tab[k].lut[a + n] = (uint16_t)(hc[sym] | len << 8);
+                    tab->lut[a + n] = (uint16_t)(hc[sym] | len << 8);
             }
+        tab->first = (uint16_t)code;
+        tab->idx = (uint16_t)sym;
     }
-    return hc_tab[k].lut;
+    return tab;
 }
 
-static void cv_alpha_hc(int32_t x, int32_t y, uint32_t w, uint32_t h, const uint8_t *d, const uint8_t *hc,
-                        const uint16_t *rv)
+static void cv_alpha_hc(int32_t x, int32_t y, uint32_t w, uint32_t h, const uint8_t *base, uint32_t bit_off,
+                        const uint8_t *hc, const uint16_t *rv)
 {
-    const uint16_t *lut = hc_lut(hc);
-    uint32_t gy, v = 0, run = 0, acc = 0, nb = 0;
+    const hc_table_t *tab = hc_lut(hc);
+    const uint32_t cw = cv_w;
+    const uint8_t flip = cv_flip;
+    const uint8_t *d = base + (bit_off >> 3);
+    uint32_t acc = *d++, nb = 8u - (bit_off & 7u);
+    uint32_t gy, v = 0, run = 0;
     y += cv_oy;
     HI_BITMAP(x, y, (int32_t)w, (int32_t)h);
     for (gy = 0; gy < h; gy++) {
         int32_t py = y + (int32_t)gy;
-        uint16_t *row = py < cv_cy0 || py >= cv_cy1 ? 0 : cv_px + (uint32_t)py * cv_w;
+        uint16_t *row = py < cv_cy0 || py >= cv_cy1 ? 0 : cv_px + (uint32_t)py * cw;
         uint32_t gx = 0;
         while (gx < w) {
             uint32_t n;
             if (!run) {                              /* the next symbol */
                 uint32_t e, s;
-                while (nb < 16u) {                   /* (the data ends with 2 spare bytes) */
+                while (nb < 16u) {                   /* (the data ends with 3 spare bytes) */
                     acc = acc << 8 | *d++;
                     nb += 8;
                 }
-                e = lut[(acc >> (nb - 8u)) & 255u];
+                uint32_t prefix = (acc >> (nb - HC_BITS)) & ((1u << HC_BITS) - 1u);
+                e = tab->lut[prefix];
                 if (e) {
                     nb -= e >> 8;
                     s = e & 255u;
-                } else {                             /* a code over 8 bits */
-                    uint32_t code = 0, first = 0, idx = 0, len = 0;
+                } else {
+                    uint32_t code = prefix << 1, first = tab->first, idx = tab->idx, len = HC_BITS;
+                    nb -= HC_BITS;
                     for (;;) {
                         code |= (acc >> --nb) & 1u;
                         if (code - first < hc[len])
@@ -601,18 +666,22 @@ static void cv_alpha_hc(int32_t x, int32_t y, uint32_t w, uint32_t h, const uint
                         code <<= 1;
                         len++;
                     }
-                    s = hc[15u + idx + code - first];
+                    s = hc[idx + code - first];
                 }
                 v = s & 15u;
                 run = (s >> 4) + 1u;
             }
             n = run < w - gx ? run : w - gx;
             if (v && row) {
-                int32_t px = cv_flip ? x + (int32_t)(w - 1u - gx) : x + (int32_t)gx, dx = cv_flip ? -1 : 1;
-                uint32_t k;
-                for (k = 0; k < n; k++, px += dx)
-                    if ((uint32_t)px < cv_w)
-                        row[px] = rv[v];
+                int32_t lo = flip ? x + (int32_t)(w - gx - n) : x + (int32_t)gx;
+                int32_t hi = lo + (int32_t)n;
+                uint16_t col = rv[v];
+                if (lo < 0)
+                    lo = 0;
+                if (hi > (int32_t)cw)
+                    hi = (int32_t)cw;
+                for (; lo < hi; lo++)
+                    row[lo] = col;
             }
             gx += n;
             run -= n;
@@ -623,6 +692,50 @@ static void cv_alpha_hc(int32_t x, int32_t y, uint32_t w, uint32_t h, const uint
 }
 
 /* ------------------------------------------------------------- text --- */
+/* unpack glyph entry idx (glyph(f, ch) + phase) of any face (unpacked probe, pixel, or compact AA) */
+static void aag_get(const aafont_t *f, uint32_t idx, aag_t *o)
+{
+    if (f->g) {
+        *o = f->g[idx];
+        return;
+    }
+    if (f->sc) {
+        uint32_t sgi = (f->last == 32u && idx) ? (uint32_t)f->ex[idx - 1u] - 32u : idx;
+        const uint8_t *p = (const uint8_t *)f->gc + sgi * 3u;
+        uint32_t w = (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16);
+        uint32_t s = f->sc & 3u, b = f->sc >> 7;
+        uint32_t sw = (w >> 11) & 7u, sh = (w >> 14) & 7u, y0 = (w >> 17) & 7u;
+        o->off = (uint16_t)(w & 0x7FFu);
+        o->adv = (uint16_t)((sw * s + b + s) * 16u);
+        o->bx = 0;
+        if (sh) {
+            o->by = (uint8_t)((f->asc - 7u * s) + y0 * s);
+            o->bw = (uint8_t)(sw * s + b);
+            o->bh = (uint8_t)(sh * s);
+        } else {
+            o->by = o->bw = o->bh = 0;
+        }
+        return;
+    }
+    {
+        const aagc_t *c = (const aagc_t *)f->gc + idx;
+        uint32_t bx = c->box;
+        o->off = c->off;
+        o->adv = (uint16_t)(f->adv0 + f->adv[idx >> f->psh]);
+        if (f->psh) {
+            o->bx = (int8_t)((int32_t)(bx & 3u) - 1);
+            o->by = (uint8_t)((bx >> 2) & 15u);
+            o->bw = (uint8_t)((bx >> 6) & 15u);
+            o->bh = (uint8_t)((bx >> 10) & 31u);
+        } else {
+            o->bx = (int8_t)(bx & 1u);
+            o->by = (uint8_t)((bx >> 1) & 31u);
+            o->bw = (uint8_t)((bx >> 6) & 31u);
+            o->bh = (uint8_t)((bx >> 11) & 31u);
+        }
+    }
+}
+
 /* the glyph number of ch in f, -1 = not in the face */
 static int32_t glyph_at(const aafont_t *f, uint32_t ch)
 {
@@ -650,16 +763,28 @@ static uint32_t glyph(const aafont_t *f, uint32_t ch)
 
 static int32_t kern(const aafont_t *f, uint32_t a, uint32_t b)       /* 1/16 px */
 {
-    uint32_t key = (a << 8) | b, lo = 0, hi = f->nk;
-    while (lo < hi) {
-        uint32_t m = (lo + hi) / 2u;
-        if (f->kkey[m] == key)
-            return f->kd[m];
-        if (f->kkey[m] < key)
-            lo = m + 1u;
-        else
-            hi = m;
-    }
+    const uint8_t *k = f->kern;
+    uint32_t ng, nL, lc, rc, i, e;
+    int32_t ga, gb;
+    if (!k)
+        return 0;
+    ga = glyph_at(f, a);
+    gb = glyph_at(f, b);
+    if (ga < 0 || gb < 0)
+        return 0;
+    ng = (uint32_t)(f->last - f->first + 1u + f->nex);
+    nL = k[0];
+    lc = k[1u + (uint32_t)ga];
+    rc = k[1u + ng + (uint32_t)gb];
+    if (!lc || !rc)
+        return 0;
+    k += 1u + 2u * ng;
+    i = k[lc - 1u];
+    e = k[lc];
+    k += nL + 1u;
+    for (; i < e; i++)
+        if (k[2u * i] == rc)
+            return (int8_t)k[2u * i + 1u];
     return 0;
 }
 
@@ -671,9 +796,11 @@ static int32_t text_w(const aafont_t *f, const char *s)
     uint32_t prev = 0;
     for (; *s; s++) {
         uint32_t c = fold(f, (uint8_t)*s);
+        aag_t g;
         if (prev)
             pen += kern(f, prev, c);
-        pen += f->g[glyph(f, c)].adv;
+        aag_get(f, glyph(f, c), &g);
+        pen += g.adv;
         prev = c;
     }
     return (pen + 8) >> 4;
@@ -685,41 +812,45 @@ static int32_t text_run(int32_t x, int32_t y, const aafont_t *f, const char *s, 
     const int32_t step = 16 >> f->psh;
     uint32_t prev = 0;
     for (; *s; s++) {
-        uint32_t c = fold(f, (uint8_t)*s);
-        const aag_t *g;
+        uint32_t c = fold(f, (uint8_t)*s), gi;
+        aag_t g, g1;
         int32_t pos, d0, d1;
         if (prev)
             pen += kern(f, prev, c);
-        g = &f->g[glyph(f, c)];
-        if (f->psh && g[1].off != g->off) {
+        gi = glyph(f, c);
+        aag_get(f, gi, &g);
+        if (f->psh && (aag_get(f, gi + 1u, &g1), g1.off != g.off)) {
+            uint32_t ph;
             pos = pen - (pen & (step - 1));          /* the phase position at or left of the pen */
             d0 = pos - pen - err;                    /* .. and the one right of it: which keeps the gap truer */
             d1 = d0 + step;
             if ((d0 < 0 ? -d0 : d0) > (d1 < 0 ? -d1 : d1))
                 pos += step;
-            g += ((uint32_t)pos >> (4u - f->psh)) & ((1u << f->psh) - 1u);
+            ph = ((uint32_t)pos >> (4u - f->psh)) & ((1u << f->psh) - 1u);
+            if (ph)
+                aag_get(f, gi + ph, &g);
         } else {
             pos = (pen + 8) & ~15;                   /* one phase (figures, ., blanks): the rounded pen */
         }
         err = pos - pen;
-        if (g->bw) {
-            int32_t gx = x + (pos >> 4) + g->bx, gy = y + g->by;
+        if (g.bw) {
+            int32_t gx = x + (pos >> 4) + g.bx, gy = y + g.by;
             HI_GLYPH(f, c, x, pen, pos, y, rv);
             if (!rv)
                 ;                                    /* (text_ink: measured only) */
             else if (f->hc)
-                cv_alpha_hc(gx, gy, g->bw, g->bh, f->data + g->off, f->hc, rv);
+                cv_alpha_hc(gx, gy, g.bw, g.bh, f->data, g.off, f->hc, rv);
             else if (f->sc)
-                cv_alpha_px(gx, gy, g->bw, g->bh, f->data + g->off, rv, f->sc);
+                cv_alpha_px(gx, gy, g.bw, g.bh, f->data, g.off, rv, f->sc);
             else
-                cv_alpha(gx, gy, g->bw, g->bh, f->data + g->off, rv);
+                cv_alpha(gx, gy, g.bw, g.bh, f->data + g.off, rv);
             HI_GLYPH_END();
             if (gx < x0) x0 = gx;
-            if (gx + g->bw > x1) x1 = gx + g->bw;
+            if (gx + g.bw > x1) x1 = gx + g.bw;
             if (GFX_HOOKS && gy < y0) y0 = gy;       /* (the rows: for the host's lint only) */
-            if (GFX_HOOKS && gy + g->bh > y1) y1 = gy + g->bh;
+            if (GFX_HOOKS && gy + g.bh > y1) y1 = gy + g.bh;
         }
-        pen += g->adv;
+        pen += g.adv;
         prev = c;
     }
     bb[0] = x0;

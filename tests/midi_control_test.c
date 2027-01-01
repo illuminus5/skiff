@@ -7,7 +7,7 @@
 static void midi_test_reset(void)
 {
     ui_power_on();
-    memset(midi_ch, 0, sizeof midi_ch); memset(midi_notes, 0, sizeof midi_notes);
+    memset(midi_ch, 0, sizeof midi_ch); memset(midi_sel_on, 0, sizeof midi_sel_on);
     memset(midi_owners, 0, sizeof midi_owners); memset(midi_bend_q8, 0, sizeof midi_bend_q8);
     memset(midi_bend_target, 0, sizeof midi_bend_target); memset(&midi_clock, 0, sizeof midi_clock);
     memset(&um, 0, sizeof um); memset(midi_in_source, 0, sizeof midi_in_source);
@@ -93,17 +93,25 @@ static int sustain_test(void)
 {
     int bad = 0; midi_test_reset(); track_t *t = &trk[0];
     queued(0x90, 60, 100, 1); queued(0xB0, 64, 127, 1); queued(0x80, 60, 0, 1);
-    bad += check("pedal holds a released synth note and its owner", gate_note(t, 60) && midi_notes[0][60] == (1u | MIDI_PEDAL_NOTE));
+    bad += check("pedal holds a released synth note and its owner", gate_note(t, 60) && midi_owner(0, 60) == (1u | MIDI_PEDAL_NOTE));
     queued(0xB0, 64, 0, 1);
-    bad += check("pedal release releases its held note", !gate_note(t, 60) && !midi_notes[0][60] && !midi_owners[0]);
+    bad += check("pedal release releases its held note", !gate_note(t, 60) && !midi_owner(0, 60) && !midi_owners[0]);
+    queued(0x90, 60, 100, 1); queued(0x90, 61, 100, 1);
+    queued(0xB0, 64, 127, 1); queued(0x80, 61, 0, 1);
+    bad += check("adjacent keys keep distinct owners and sustain flags",
+                 midi_owner(0, 60) == 1u && midi_owner(0, 61) == (1u | MIDI_PEDAL_NOTE));
+    queued(0xB0, 64, 0, 1);
+    bad += check("pedal-up clears only the sustained half of a pair",
+                 midi_owner(0, 60) == 1u && !midi_owner(0, 61) && gate_note(t, 60) && !gate_note(t, 61));
+    queued(0x80, 60, 0, 1);
     queued(0x90, 62, 100, 1); queued(0xB0, 64, 127, 1); queued(0xB0, 123, 0, 1);
-    bad += check("All Notes Off honours sustain rather than hard-killing", gate_note(t, 62) && (midi_notes[0][62] & MIDI_PEDAL_NOTE));
+    bad += check("All Notes Off honours sustain rather than hard-killing", gate_note(t, 62) && (midi_owner(0, 62) & MIDI_PEDAL_NOTE));
     queued(0xB0, 121, 0, 1);
-    bad += check("Reset Controllers releases pedal-held notes", !gate_note(t, 62) && !midi_notes[0][62]);
+    bad += check("Reset Controllers releases pedal-held notes", !gate_note(t, 62) && !midi_owner(0, 62));
     queued(0x93, 36, 100, 1); queued(0xB3, 64, 127, 1); queued(0x83, 36, 0, 1);
-    bad += check("drum note-offs do not accumulate pedal-held owners", !midi_notes[3][36] && !midi_owners[3]);
+    bad += check("drum note-offs do not accumulate pedal-held owners", !midi_owner(3, 36) && !midi_owners[3]);
     queued(0x90, 67, 100, 1); queued(0xB0, 64, 127, 1); queued(0x80, 67, 0, 1); queued(0xB0, 120, 0, 1);
-    bad += check("All Sound Off ignores pedal and discards all track ownership", !midi_notes[0][67] && !midi_owners[0] && !t->nheld && !gate_note(t, 67));
+    bad += check("All Sound Off ignores pedal and discards all track ownership", !midi_owner(0, 67) && !midi_owners[0] && !t->nheld && !gate_note(t, 67));
     return bad;
 }
 static int ownership_test(void)
@@ -121,11 +129,11 @@ static int ownership_test(void)
     fm1_in.notes = 0; events_block(CTL);
     bad += check("local release after MIDI release ends the shared note", !gate_note(t, local));
     queued(0x94, 65, 100, 1); sel_set(1); queued(0x84, 65, 0, 1);
-    bad += check("note-off follows its note-on across selected-track changes", !gate_note(&trk[0], 65) && !midi_notes[4][65]);
+    bad += check("note-off follows its note-on across selected-track changes", !gate_note(&trk[0], 65) && !midi_owner(4, 65));
     sel_set(0); queued(0x94, 67, 100, 1); queued(0xB4, 64, 127, 1); queued(0x84, 67, 0, 1);
     panic_req |= 1u; events_block(CTL);
     queued(0x90, 67, 100, 1); queued(0xB4, 64, 0, 1);
-    bad += check("preset panic forgets old pedal owners so later pedal-up preserves new notes", !midi_notes[4][67] && gate_note(&trk[0], 67));
+    bad += check("preset panic forgets old pedal owners so later pedal-up preserves new notes", !midi_owner(4, 67) && gate_note(&trk[0], 67));
     for (uint32_t i = 0; i <= MQ; i++) midi_enqueue(0x09u | 0x90u << 8 | 70u << 16 | 100u << 24, 1);
     events_block(CTL);
     bad += check("queue overflow recovers ownership and releases stuck notes", !midi_in_overflow && mi_r == mi_w && !midi_owners[0] && !gate_note(&trk[0], 67));
@@ -284,13 +292,13 @@ static int route_test(void)
     bad += check("ROUT defaults to CH1-N (the tracks' channels)", song.g[G_ROUTE] == 0);
     for (src = 1; src <= 2u; src++)
         for (ch = F; ch < 16u; ch++) queued(0x90 | ch, 60 + ch, 100, src);
-    for (ch = F; ch < 16u; ch++) owned |= midi_notes[ch][60 + ch];
+    for (ch = F; ch < 16u; ch++) owned |= midi_owner(ch, 60 + ch);
     bad += check("CH1-N: note-ons on the channels past the tracks' (USB and TRS) play nothing", !any_gate() && !owned && !midi_owners[2] && !midi_hint);
     queued(0x91, 62, 100, 1); queued(0x93, 40, 100, 2);
-    bad += check("CH1-N: channels 2 and 4 still play parts 2 and 4", gate_note(&trk[1], 62) && midi_notes[1][62] == 2u && midi_notes[3][40] == 4u);
+    bad += check("CH1-N: channels 2 and 4 still play parts 2 and 4", gate_note(&trk[1], 62) && midi_owner(1, 62) == 2u && midi_owner(3, 40) == 4u);
     queued(0x90 | (NTRK - 1u), 66, 100, 1); queued(0x90 | F, 67, 100, 2);
     bad += check("CH1-N: the last track's channel plays it (channel 6, T6), the one after it nothing",
-                 midi_notes[NTRK - 1u][66] == NTRK && !midi_notes[F][67] && midi_owners[NTRK - 1u] == 1u);
+                 midi_owner(NTRK - 1u, 66) == NTRK && !midi_owner(F, 67) && midi_owners[NTRK - 1u] == 1u);
     queued(0x80 | (NTRK - 1u), 66, 0, 1);
     queued(0xE0 | F, 127, 127, 1); queued(0xEF, 0, 0, 2); queued(0xE9, 127, 127, 1);
     bad += check("CH1-N: pitch bend on channels 7, 10, 16 bends no part", !midi_bend_target[0] && !midi_bend_target[1] && !midi_bend_target[2] && !midi_ch[F].bend && !midi_ch[15].bend);
@@ -299,7 +307,7 @@ static int route_test(void)
     queued(0xB0 | F, 101, 0, 1); queued(0xB0 | F, 100, 0, 1); queued(0xB0 | F, 6, 24, 1);
     bad += check("CH1-N: RPN on channel 7 changes nothing", midi_ch[F].semis != 24u);
     queued(0xB0 | F, 64, 127, 1); queued(0x81, 62, 0, 1);
-    bad += check("CH1-N: a channel 7 sustain pedal does not hold channel 2's note", !gate_note(&trk[1], 62) && !midi_notes[1][62]);
+    bad += check("CH1-N: a channel 7 sustain pedal does not hold channel 2's note", !gate_note(&trk[1], 62) && !midi_owner(1, 62));
     queued(0x91, 62, 100, 1); queued(0xB1, 1, 50, 1);
     queued(0xB0 | F, 120, 0, 1); queued(0xB9, 123, 0, 2); queued(0xBF, 121, 0, 1);
     bad += check("CH1-N: CC120 / CC123 / CC121 on the channels past the tracks' leave the parts sounding", gate_note(&trk[1], 62) && gate_note(&trk[3], 40) && midi_owners[1] == 1u && trk[1].mw == 50);
@@ -312,11 +320,11 @@ static int route_test(void)
     queued(0xEF, 127, 127, 1); queued(0xB9, 1, 66, 2); queued(0xD0 | F, 33, 0, 1);
     bad += check("SEL: bend, CC1 and aftertouch from the channels past the tracks' reach the selected track", midi_bend_target[2] == 512 && trk[2].mw == 66 && trk[2].at == 33);
     queued(0xB0 | F, 64, 127, 1); queued(0x80 | F, 62, 0, 2);
-    bad += check("SEL: channel 7 pedal holds its note", gate_note(&trk[2], 62) && (midi_notes[F][62] & MIDI_PEDAL_NOTE));
+    bad += check("SEL: channel 7 pedal holds its note", gate_note(&trk[2], 62) && (midi_owner(F, 62) & MIDI_PEDAL_NOTE));
     song.g[G_ROUTE] = 0; events_block(CTL);
     bad += check("SEL -> CH1-N releases the notes of the channels past the tracks' (pedal-held too), keeps channel 1's",
                  !gate_note(&trk[2], 62) && !gate_note(&trk[2], 64) && !gate_note(&trk[2], 65) && gate_note(&trk[2], 60) &&
-                 !midi_notes[F][62] && !midi_notes[9][64] && !midi_notes[15][65] && midi_owners[2] == 1u && !midi_ch[F].pedal);
+                 !midi_owner(F, 62) && !midi_owner(9, 64) && !midi_owner(15, 65) && midi_owners[2] == 1u && !midi_ch[F].pedal);
     bad += check(".. and resets their bend: each part follows its own channel", !midi_bend_target[2] && !midi_ch[15].bend);
     queued(0x80, 60, 0, 1);
     bad += check("channel 1's note-off still releases its note after the switch", !any_gate() && !midi_owners[2]);

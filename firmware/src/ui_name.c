@@ -313,7 +313,7 @@ static void nm_draw_field(void)
     nm_title(b);
     cv_text_on(9, 2, &AF_S, b, T_MID, T_SURF);
     fmt_int(b, nm.len);
-    str_cpy(b + str_len(b), "/12", 4);
+    str_cat(b, "/12", sizeof b);
     cv_text_r(231, 2, &AF_S, b, nm.len >= NM_LEN ? T_ACCENT : T_DIM, T_SURF);
     for (i = 0; i < NM_LEN; i++) {
         int32_t x = NM_CX(i);
@@ -422,12 +422,6 @@ static void name_draw(void)
         nm_draw_panel();
         nm_draw_foot();
     }
-    if (ui.msg_t && !--ui.msg_t && ui.msg2[0]) {
-        str_cpy(ui.msg, ui.msg2, sizeof ui.msg);
-        ui.msg2[0] = 0;
-        ui.msg_t = MSG_T;
-    }
-    if (ui.bpm_t)
-        ui.bpm_t--;
+    ui_msg_tick();
     ui.force = 0;
 }

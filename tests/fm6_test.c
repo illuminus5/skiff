@@ -65,7 +65,7 @@ static void setup(const uint8_t *v, const int16_t *e)
     uint32_t i;
     memset(trk, 0, sizeof trk);
     memset(eng_mem, 0, sizeof eng_mem);   /* (the parts' shared engine area: engines.c) */
-    memset(fm6_eff, 0, sizeof fm6_eff);
+    memset(eng_lite, 0, sizeof eng_lite);
     memset(fm6_lfo, 0, sizeof fm6_lfo);
     host_tracks_init();
     host_preset(&trk[0], ENGI_FM6, 0);
@@ -193,7 +193,7 @@ static void envelopes(void)
         op_set(base, i, Z, LZ, 0, 1);
     setup(base, 0);
     trk_note_on(&trk[0], 60, 100);
-    n = fm6_note_of(&trk[0], &trk[0].v[0]);
+    n = fm6_note_of(fm6_part_of(&trk[0]), &trk[0], &trk[0].v[0]);
     e = &n->env[5];
     for (i = 0; i < FS * 2u / CTL; i++) {
         static int32_t b[CTL];
@@ -225,7 +225,7 @@ static void envelopes(void)
             op_set(base, 1, RR, L, 99, 1);
             setup(base, 0);
             trk_note_on(&trk[0], 60, 100);
-            for (tl[r] = 0; tl[r] < 2000u && fm6_note_of(&trk[0], &trk[0].v[0])->env[5].ix == 0u; tl[r]++) {
+            for (tl[r] = 0; tl[r] < 2000u && fm6_note_of(fm6_part_of(&trk[0]), &trk[0], &trk[0].v[0])->env[5].ix == 0u; tl[r]++) {
                 static int32_t b[CTL];
                 track_render(&trk[0], b, CTL);
             }
@@ -389,9 +389,9 @@ static void macros(void)
     {   /* ALG: 32 (six carriers) instead of the patch's */
         memcpy(e, E0, sizeof e); e[0] = 32;
         setup(base, e);
-        fm6_sync(&trk[0]);
+        fm6_sync(&trk[0], fm6_part_of(&trk[0]), 0);
         check("ALG: 1..32 replaces the patch's algorithm, PAT (0) keeps it",
-              fm6_eff[0].alg == 31u && (setup(base, E0), fm6_sync(&trk[0]), fm6_eff[0].alg == base[FP_ALG]));
+              fm6_part_of(&trk[0])->eff.alg == 31u && (setup(base, E0), fm6_sync(&trk[0], fm6_part_of(&trk[0]), 0), fm6_part_of(&trk[0])->eff.alg == base[FP_ALG]));
     }
     {   /* DTUN: the carriers apart -> beating: the envelope of the sum varies more */
         static double y[FS];
@@ -698,6 +698,24 @@ int main(int argc, char **argv)
     algorithms();
     envelopes();
     retrigger();
+    {   /* Skiff: an intervening engine clears the shared part but must leave the free LFO alone. */
+        uint8_t v[FP_SIZE + 1u];
+        init_patch(v);
+        v[FP_LKS] = 0;
+        v[FP_LFW] = 5;
+        setup(v, 0);
+        track_t *t = &trk[0];
+        fm6_block(t);
+        fm6_lfo_t expected = fm6_lfo[0];
+        fm6_lfo_sample(&expected);
+        fm6_lfo_delay(&expected);
+        t->eng_req = 0;
+        engine_block(t);
+        t->eng_req = ENGI_FM6;
+        engine_block(t);
+        fm6_block(t);
+        check("unsynced LFO resumes across engine changes", expected.phase && !memcmp(&expected, &fm6_lfo[0], sizeof expected));
+    }
     dc_clip();
     macros();
     ams();

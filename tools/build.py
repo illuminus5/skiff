@@ -56,7 +56,7 @@ LOADER_NAME = b"usb_hid_ota.bin"    # the file name the SPL looks for
 # on the FM-1 (V15) 0xE6000 and 0xE7F00, the same 7,936 B (both measured from dumps, 2026-10-20)
 LDR_MAX = 0xBEF00 - 0xBD000
 DOCKER_IMAGE = os.environ.get("JIELI_DOCKER_IMAGE", "debian:bookworm-slim")
-CFLAGS = ["-Os", "-ffunction-sections", "-fno-builtin", "-Wall", "-Wno-unused-function"]
+CFLAGS = ["-Os", "-ffunction-sections", "-fdata-sections", "-fno-builtin", "-Wall", "-Wno-unused-function"]
 LINE = re.compile(r"^\s*([0-9a-f]+):\s+((?:[0-9a-f]{2} )+)\s*\t(.*)$")
 
 # SDK files of AC79NN_SDK_V1.2.1_2023-12-13 (the tested version)
@@ -260,7 +260,7 @@ def build_app():
             raise SystemExit("app.ld: the XIP LENGTH line was not found")
         ld = OUT / "app.ld"
         ld.write_text(txt.replace("LENGTH = 0x8DFBC", f"LENGTH = {APP_SLOT:#x}"))
-    tc("pi32v2/bin/ld", "-T", ld, OUT / "crt0.o", OUT / "fm1_vec.o", OUT / "fm1_isr.o",
+    tc("pi32v2/bin/ld", "--gc-sections", "-e", "_start", "-T", ld, OUT / "crt0.o", OUT / "fm1_vec.o", OUT / "fm1_isr.o",
        *([OUT / "fm1_cpu1.o"] if CPU2 else []), OUT / "felucca.o", "-o", elf)
     for sect in ("text.bin", "data.bin", "ramtext.bin"):
         (OUT / sect).unlink(missing_ok=True)
@@ -298,15 +298,30 @@ def check(img, syms, dis, rt):
         errors.append(f"_start is not at {APP_XIP:#x}")
     if img[:4] != bytes.fromhex("04818000"):
         errors.append(f"image starts with {img[:4].hex()}, not the entry stub")
-    m = re.search(r"^([0-9a-f]+) .*\s_rt_hot$", syms, re.M)   # (Skiff) from _rt_hot: .ram_hot, audio code that
-    hot = int(m.group(1), 16) if m else 1 << 32                  # never runs with the flash busy (app.ld): it may call
-    rt_ins = [(int(mm.group(1), 16), ln) for ln in rt.splitlines() if (mm := LINE.match(ln))]
-    rt_calls = [ln for a, ln in rt_ins if a < hot and re.search(r"\bcall\b", ln)]
-    if rt_calls:                    # RAM code runs with the flash off: no calls into XIP
-        errors.append(f".ram_text contains calls: {rt_calls[:3]}")
+    def sym(name):
+        mm = re.search(r"^([0-9a-f]+) .*\s" + name + r"$", syms, re.M)
+        return int(mm.group(1), 16) if mm else 0
+    rt_start, hot, rt_end = sym("_rt_start"), sym("_rt_hot"), sym("_rt_end")
+    if not 0 < rt_start <= hot <= rt_end:
+        errors.append("missing or inconsistent .ram_text boundaries")
+    rt_lines = rt.splitlines()
+    rt_ins = [(int(mm.group(1), 16), mm.group(3), i, ln)
+              for i, ln in enumerate(rt_lines) if (mm := LINE.match(ln))]
+    rt_bad_calls, rt_ok_calls = [], 0
+    for a, insn, idx, ln in rt_ins:
+        if a < hot and re.search(r"\b(?:call|goto)\b", insn):
+            cm = re.search(r"\b(?:call|goto) -?\d+ <[^:>]*: ([0-9a-f]+) >", insn)
+            if not cm and re.search(r"\b(?:call|goto) -?\d+\s*$", insn) and idx + 1 < len(rt_lines):
+                cm = re.search(r"^\s*\}\s*<[^:>]*: ([0-9a-f]+) >", rt_lines[idx + 1])
+            if cm and rt_start <= int(cm.group(1), 16) < hot:
+                rt_ok_calls += int("call" in insn)
+            else:
+                rt_bad_calls.append(ln)
+    if rt_bad_calls:                # RAM code runs with the flash off: no calls outside [_rt_start, _rt_hot)
+        errors.append(f".ram_text contains branches outside .ram_text or unresolved targets: {rt_bad_calls[:3]}")
     else:
-        notes.append(f".ram_text: {sum(a < hot for a, _ in rt_ins)} insns, no calls; "
-                     f".ram_hot: {sum(a >= hot for a, _ in rt_ins)} insns")
+        notes.append(f".ram_text: {sum(a < hot for a, _, _, _ in rt_ins)} insns, {rt_ok_calls} intra-.ram_text calls; "
+                     f".ram_hot: {sum(a >= hot for a, _, _, _ in rt_ins)} insns")
     for ln in dis.splitlines():     # nothing may call or load an address in the chip ROM
         mm = LINE.match(ln)
         if not mm:
@@ -318,9 +333,6 @@ def check(img, syms, dis, rt):
     if len(img) > APP_SLOT:
         errors.append(f"image {len(img)} B exceeds the app slot")
 
-    def sym(name):
-        mm = re.search(r"^([0-9a-f]+) .*\s" + name + r"$", syms, re.M)
-        return int(mm.group(1), 16) if mm else 0
     ram_len, pool_len, rt_len = 92 * 1024, 0x58000, 0x7F00   # (2.5) app.ld's RAM, POOL and RAMTEXT
     bss = sym("_bss_end") - 0x01C08000
     pool = sym("_pool_end") - sym("_pool_start")

@@ -29,7 +29,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import aa_raster as ar  # noqa: E402
-from gen_aa_font import huff_pack, huff_unpack  # noqa: E402
+from gen_aa_font import huff_build, huff_pack_stream, huff_unpack_bits  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -262,32 +262,50 @@ def main():
     for s in sizes:
         subset = ([n for n in names if (n in legacy and n not in NOT_DRAWN) or n in SMALL_EXTRA] if s == min(sizes) else
                   [n for n in names if n in HUGE_DEFAULT] if s == 24 else [n for n in names if n in big])
-        cells[s] = []
+        uniq = {}
+        uniq_cells = []
+        idx = [0xFF] * len(names)
+        ids = []
+        dedup = (s == min(sizes))
         for n in subset:
             b, ink = ar.raster_icon(font if glyph_of[n] in mended else a.font, s, cps[glyph_of[n]], a.gamma)
             assert ink, f"{n} is empty at {s}px"
-            cells[s].append((n, [v for i in range(s * s) for v in (b[i >> 1] >> (0 if i & 1 else 4) & 15,)], b))
-    # one Huffman code for every cell of every size (one decoding table in RAM: gfx.c hc_lut)
-    hc, packed = huff_pack([v for s in sizes for _, v, _ in cells[s]])
-    packed = iter(packed)
-    out.append("/* the cells' Huffman code (gen_aa_font.py huff_pack; gfx.c cv_alpha_hc) */")
+            box = ink_box(b, s)
+            x0, y0, x1, y1 = box
+            trim = tuple((b[(y * s + x) >> 1] >> (0 if (y * s + x) & 1 else 4)) & 15
+                         for y in range(y0, y1) for x in range(x0, x1))
+            key = (box, trim)
+            if dedup and key in uniq:
+                ci = uniq[key]
+            else:
+                ci = len(uniq_cells)
+                uniq[key] = ci
+                uniq_cells.append((list(trim), box))
+            idx[names.index(n)] = ci
+            ids.append(names.index(n))
+        assert dedup or ids == sorted(ids), f"AI{s}_ID must be sorted ascending"
+        cells[s] = (uniq_cells, idx, ids, dedup)
+    # one Huffman code for every trimmed cell of every size (one decoding table in RAM: gfx.c hc_lut)
+    hc, code, length = huff_build([v for s in sizes for v, _ in cells[s][0]])
+    out.append("/* the cells' Huffman code (gen_aa_font.py huff_build; gfx.c cv_alpha_hc) */")
     out.append(ar.c_array("AI_HC", "uint8_t", hc, 24))
     cost = {}
     for s in sizes:
-        data, offs, idx, inks = bytearray(), [], [0xFF] * len(names), []
-        for n, v, b in cells[s]:
-            p = next(packed)
-            assert huff_unpack(hc, p, s * s) == v
-            idx[names.index(n)] = len(offs)
-            offs.append(len(data))
-            data += p
-            inks.append(ink_box(b, s))
-        data += bytes(2)                               # gfx.c cv_alpha_hc reads up to 2 bytes ahead
-        assert len(data) < 65536
+        uniq_cells, idx, ids, dedup = cells[s]
+        vals = [v for v, _ in uniq_cells]
+        inks = [box for _, box in uniq_cells]
+        data, offs = huff_pack_stream(vals, code, length)
+        for v, boff in zip(vals, offs):
+            assert huff_unpack_bits(hc, data, boff, len(v)) == v
         out.append(f"#define AI{s}_N {len(offs)}")
         out.append(ar.c_array(f"AI{s}_DATA", "uint8_t", list(data), 24, "0x{:02x}"))
         out.append(ar.c_array(f"AI{s}_OFF", "uint16_t", offs, 16))
-        out.append(ar.c_array(f"AI{s}_IDX", "uint8_t", idx, 24))
+        if dedup:
+            out.append(ar.c_array(f"AI{s}_IDX", "uint8_t", idx, 24))
+            map_bytes = len(idx)
+        else:
+            out.append(ar.c_array(f"AI{s}_ID", "uint8_t", ids, 24))
+            map_bytes = len(ids)
         if s <= 16:   # each cell's ink box (icons.c icon_ink: centring by ink): x0 y0 x1-1 y1-1, a nibble each
             out.append(f"/* the cells' ink boxes: x0 | y0 << 4 | (x1 - 1) << 8 | (y1 - 1) << 12 */")
             out.append(ar.c_array(f"AI{s}_INK", "uint16_t",
@@ -299,7 +317,7 @@ def main():
                                   [x0 | y0 << 8 | x1 << 16 | y1 << 24 for x0, y0, x1, y1 in inks], 8))
             ib = 4 * len(inks)
         out.append("")
-        cost[s] = (len(offs), len(data) + 2 * len(offs) + len(idx) + ib)
+        cost[s] = (len(offs), len(data) + 2 * len(offs) + map_bytes + ib)
     cost[0] = (0, len(hc))
     Path(a.out).write_text("\n".join(out))
     tot = sum(c[1] for c in cost.values())

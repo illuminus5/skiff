@@ -52,11 +52,11 @@ static void ne_dash(int32_t x, int32_t y, int32_t w, int32_t ratio, int hot)
 {
     const uint16_t st[3] = {T_ACCENT, NE_VIOLET, T_THEME};
     int32_t n = (w - 2) / 4, lit = (n * (ratio > 1000 ? 1000 : ratio) + 500) / 1000, k, r;
+    uint16_t off = hot ? ux_mix(T_INK, NE_ORANGE, 55) : ux_mix(T_SURF, T_TEXT, 10);
     for (k = 0; k < n; k++) {
-        uint16_t c = k < lit ? (hot ? T_INK : ne_ramp(st, 3, n > 1 ? k * 1000 / (n - 1) : 0))
-                             : hot ? ux_mix(T_INK, NE_ORANGE, 55) : ux_mix(T_SURF, T_TEXT, 10);
+        uint16_t c = k < lit ? (hot ? T_INK : ne_ramp(st, 3, n > 1 ? k * 1000 / (n - 1) : 0)) : off;
         for (r = 0; r < 5; r++)
-            cv_rect(x + k * 4 + (4 - r) / 2, y + r, 3, 1, c);
+            cv_rect(x + k * 4 + (int32_t)((4u - (uint32_t)r) >> 1), y + r, 3, 1, c);
     }
 }
 
@@ -107,7 +107,7 @@ static void ne_car(int32_t x, int32_t y, const uint8_t *car, int32_t z, uint16_t
         ;
     for (i = 0; i < len; i++) {                       /* the trails: the tail light's red, a cyan streak under it */
         cv_rect(x - 1 - i, y + t * z, 1, z, ux_mix(NE_RED, under, i * 100 / len));
-        cv_rect(x - 1 - i, y + (t + 1) * z + 1, 1, 1, ux_mix(T_ACCENT, under, i * 140 / len < 100 ? i * 140 / len : 100));
+        cv_pset(x - 1 - i, y + (t + 1) * z + 1, ux_mix(T_ACCENT, under, i * 140 / len < 100 ? i * 140 / len : 100));
     }
     for (i = 0; i < 4; i++)
         ui_sprite(x + (i == 0) - (i == 1), y + (i == 2) - (i == 3), car, 5u, ol, z);
@@ -148,7 +148,7 @@ static void ne_grid_run(int32_t x0, int32_t x1, int32_t hy, int32_t y1, uint16_t
         for (i = -14; i <= 14; i++) {
             int32_t x = cx + i * 26 * k / n;
             if (x >= x0 && x < x1)
-                cv_rect(x, hy + k, 1, 1, f);
+                cv_pset(x, hy + k, f);
         }
     }
     for (k = 1; k <= 4; k++) {
@@ -168,7 +168,7 @@ static void ne_snow(int32_t x, int32_t y, int32_t w, int32_t h, uint32_t seed, u
             seed = seed * 1103515245u + 12345u;
             v = (seed >> 16) & 255u;
             if (v > 150u)
-                cv_rect(i, j, 1, 1, ux_mix(base, speck, (int32_t)v * 60 / 255));
+                cv_pset(i, j, ux_mix(base, speck, (int32_t)v * 60 / 255));
         }
 }
 
@@ -198,7 +198,7 @@ static void ne_band_col(int32_t x, int32_t y, int32_t top, int32_t foot)
         int32_t t = (y - top) * 1000 / (foot - top);
         if (t > 350 && (y % 5) < 1 + (t - 350) * 6 / 1000)
             continue;
-        cv_rect(x, y, 1, 1, ux_mix(ne_ramp(NE_SUNSET, 4, t), T_SURF, 30));
+        cv_pset(x, y, ux_mix(ne_ramp(NE_SUNSET, 4, t), T_SURF, 30));
     }
 }
 static void ne_bands(int32_t x0, const int16_t *ys, int32_t n, int32_t top, int32_t foot)

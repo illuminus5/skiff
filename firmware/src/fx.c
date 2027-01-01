@@ -84,14 +84,14 @@ _Static_assert(467 + 509 + 547 + 593 + 631 + 673 + 709 + 743 + HL_NL <= sizeof r
 _Static_assert(CTL % 2u == 0u && HL_NC + 2u * HL_MOD + 2u < 467u && HL_NC <= 131u, "HALL: one wrap a block at most");
 static struct {                          /* HALL's state (in the pool: no .bss) */
     uint16_t i[HL_NL], d[HL_NAP];        /* the lines' write indices, the diffusers' */
-    int32_t lp[HL_NL], le[HL_NL];        /* the low-passes and their steps' remainders */
+    int32_t lp[4], le[4];                /* the low-passes (lines 0,3,5,6 via k>>1) and their steps' remainders */
     int32_t x, m, s, hp, he;             /* the send's last sample, its low cut and that step's remainder; the
                                           * last mid and side out (half rate) */
     int16_t g[HL_NL], sz;                /* the lines' gains / sqrt(7) (Q14), for SIZE sz - 1 (0: none yet) */
     uint32_t ph;                         /* the taps' drift */
     uint8_t side;                        /* sd holds this block's stereo difference (HALL running) */
     int32_t sd[CTL];                     /* the block's left minus right (mix_block: rev_side_mix) */
-    int32_t bx[HL_NC], l[HL_NC], r[HL_NC];   /* the block at half the rate: the diffused send, left, right */
+    int32_t bx[HL_NC];                   /* the block at half the rate: the diffused send */
     int16_t y[HL_NL][HL_NC];             /* the lines' ends, then what goes back into them */
 } hl __attribute__((section(".pool")));
 #define rev_side (hl.sd)
@@ -116,7 +116,7 @@ static inline int32_t ins_shape(uint32_t ty, int32_t v, uint32_t sh)
     case IT_FUZZ:
         return v > 0 ? (v > 20000 ? 20000 : v) : softclip(v) >> 1;
     case IT_CRUSH:                                      /* sh: the bits taken (16 - BITS); to the nearest step */
-        return ((v + ((1 << sh) >> 1)) >> sh) << sh;
+        return (v + ((1 << sh) >> 1)) & -(1 << sh);
     default:
         return v;
     }
@@ -136,17 +136,22 @@ enum { DT_SOFT, DT_HARD, DT_FOLD, DT_CRUSH, DT_FUZZ, DT_N };
 static inline __attribute__((always_inline)) void dist_clip(track_t *t, int32_t *b, uint32_t n, int32_t g, int32_t k,
                                                              int32_t mk, uint32_t ty)
 {
+    int32_t hp = t->dist_hp, dc = t->dist_dc, lp1 = t->dist_lp1, lp2 = t->dist_lp2;
     for (uint32_t i = 0; i < n; i++) {
         int32_t x = b[i], y;
-        t->dist_hp += (x - t->dist_hp + 64) >> 7;
-        x = clamp(x - t->dist_hp, -230000, 230000);
+        hp += (x - hp + 64) >> 7;
+        x = clamp(x - hp, -230000, 230000);
         y = ins_shape(ty, ((x >> 2) * g) >> 10, 0);
-        t->dist_dc += (y - t->dist_dc + 256) >> 9;      /* (~14 Hz: a clip of an uneven wave has a mean, kept out of */
-        y -= t->dist_dc;                                /* the buses' feedback) */
-        t->dist_lp1 += mulq15(y - t->dist_lp1, k);
-        t->dist_lp2 += mulq15(t->dist_lp1 - t->dist_lp2, k);
-        b[i] = mulq15(t->dist_lp2, mk);
+        dc += (y - dc + 256) >> 9;                      /* (~14 Hz: a clip of an uneven wave has a mean, kept out of */
+        y -= dc;                                        /* the buses' feedback) */
+        lp1 += mulq15(y - lp1, k);
+        lp2 += mulq15(lp1 - lp2, k);
+        b[i] = mulq15(lp2, mk);
     }
+    t->dist_hp = hp;
+    t->dist_dc = dc;
+    t->dist_lp1 = lp1;
+    t->dist_lp2 = lp2;
 }
 static __attribute__((noinline)) AUDIO_RAM void dist_hard(track_t *t, int32_t *b, uint32_t n, int32_t g, int32_t k, int32_t mk)
 {
@@ -163,30 +168,31 @@ static __attribute__((noinline)) AUDIO_RAM void dist_fuzz(track_t *t, int32_t *b
 static __attribute__((noinline)) AUDIO_RAM void dist_crush(track_t *t, int32_t *b, uint32_t n, int32_t d, int32_t k, int32_t mk)
 {
     uint32_t s = (uint32_t)d / 11u, hm = (1u << ((uint32_t)d >> 5)) - 1u;   /* bits taken 0..11, held 1 2 4 8 */
-    int32_t h = 0;
+    uint32_t ku = (uint32_t)k << 1, mku = (uint32_t)mk << 1;
+    int32_t h = 0, hp = t->dist_hp, lp1 = t->dist_lp1, lp2 = t->dist_lp2;
     for (uint32_t i = 0; i < n; i++) {
         int32_t x = b[i];
-        t->dist_hp += (x - t->dist_hp + 64) >> 7;
-        x = clamp(x - t->dist_hp, -230000, 230000);
+        hp += (x - hp + 64) >> 7;
+        x = clamp(x - hp, -230000, 230000);
         if (!(i & hm))
             h = ins_shape(IT_CRUSH, x, s);              /* (rounded: no offset) */
-        t->dist_lp1 += mulq16(h - t->dist_lp1, (uint32_t)k << 1);   /* ((2.5.1) mulq16: CRUSH's h is the track's whole sum,
-                                                         * nothing shapes it under full scale as SOFT HARD FOLD FUZZ do; past
-                                                         * ~65,600 (a four-note chord's attack) mulq15's 32-bit product
-                                                         * wrapped, a jump of half full scale: a crack. The same samples
-                                                         * below that: mulq16 of 2k is mulq15 of k, exactly) */
-        t->dist_lp2 += mulq16(t->dist_lp1 - t->dist_lp2, (uint32_t)k << 1);
-        b[i] = mulq16(t->dist_lp2, (uint32_t)mk << 1);
+        lp1 += mulq16(h - lp1, ku);
+        lp2 += mulq16(lp1 - lp2, ku);
+        b[i] = mulq16(lp2, mku);
     }
+    t->dist_hp = hp;
+    t->dist_lp1 = lp1;
+    t->dist_lp2 = lp2;
 }
 
 /* DIST: low cut -> drive (1x..8x, exponential) -> asymmetric soft clip
  * (a little bias = even harmonics) -> tone low-pass that closes with drive ->
  * make-up gain (straight into tanh over the full band, it would sound like a
  * broken digital fuzz). State per part (track_t dist_*). (Skiff phase 9) DRIVE's TYPE and TONE: above */
-static void track_dist(track_t *t, int32_t *b, uint32_t n)
+static __attribute__((noinline)) AUDIO_RAM void track_dist(track_t *t, int32_t *b, uint32_t n)
 {
     int32_t d = t->p[P_DIST], i, g, k, mk, bias = 2400, b0;
+    int32_t hp, lp1, lp2;
     if (!d)
         return;                                         /* states kept: switching on does not click */
     g = 4096 + d * d * 2;                                /* Q12: 1x .. ~9x, gentle at first */
@@ -200,15 +206,21 @@ static void track_dist(track_t *t, int32_t *b, uint32_t n)
     default: break;
     }
     b0 = softclip(bias);
+    hp = t->dist_hp;
+    lp1 = t->dist_lp1;
+    lp2 = t->dist_lp2;
     for (i = 0; i < (int32_t)n; i++) {
         int32_t x = b[i], y;
-        t->dist_hp += (x - t->dist_hp + 64) >> 7;           /* ~55 Hz low cut: keep the bass out of the clipper */
-        x = clamp(x - t->dist_hp, -230000, 230000);         /* (x >> 2) * g fits 32 bits; the clip is flat out there */
+        hp += (x - hp + 64) >> 7;                       /* ~55 Hz low cut: keep the bass out of the clipper */
+        x = clamp(x - hp, -230000, 230000);             /* (x >> 2) * g fits 32 bits; the clip is flat out there */
         y = ins_shape(IT_SOFT, (((x >> 2) * g) >> 10) + bias, 0) - b0;   /* >> 2 first: no overflow for loud poly */
-        t->dist_lp1 += mulq15(y - t->dist_lp1, k);         /* two poles: tames the fizz */
-        t->dist_lp2 += mulq15(t->dist_lp1 - t->dist_lp2, k);
-        b[i] = mulq15(t->dist_lp2, mk);
+        lp1 += mulq15(y - lp1, k);                      /* two poles: tames the fizz */
+        lp2 += mulq15(lp1 - lp2, k);
+        b[i] = mulq15(lp2, mk);
     }
+    t->dist_hp = hp;
+    t->dist_lp1 = lp1;
+    t->dist_lp2 = lp2;
 }
 
 /* master: peak limiter in front of the soft clipper. Fast attack (~0.1 ms),
@@ -248,7 +260,7 @@ static int32_t lc_l1, lc_l2, lc_r1, lc_r2, dc_l, dc_r, dce_l, dce_r;
 static inline int32_t dc_block(int32_t x, int32_t *dc, int32_t *err)
 {
     int32_t e = x - *dc + *err, d = e >> 12;
-    *err = e - (d << 12);
+    *err = e & 4095;
     *dc += d;
     return x - *dc;
 }
@@ -257,7 +269,7 @@ static int32_t lce[4];
 static inline int32_t lowcut1(int32_t x, int32_t *lc, int32_t *err, uint32_t sh)   /* x minus its one-pole low-pass */
 {
     int32_t e = x - *lc + *err, d = e >> sh;
-    *err = e - (d << sh);
+    *err = e & ((1 << sh) - 1);
     *lc += d;
     return x - *lc;
 }
@@ -366,32 +378,43 @@ static uint32_t delay_samples(void)
 static __attribute__((noinline)) void rev_room(const int32_t *rev_in, int32_t *out, uint32_t n)
 {
     uint32_t i, k;
-    int32_t size = 25000 + song.g[G_RSIZE] * 50, damp = 32767 - song.g[G_RDAMP] * 200;
+    int32_t size = 25000 + song.g[G_RSIZE] * 50, idamp = song.g[G_RDAMP] * 200;
+    int32_t a[CTL], in[CTL];
+    int16_t *c = rev_comb;
     for (i = 0; i < n; i++) {
-        int32_t a = 0;
-        int16_t *c = rev_comb;
-        int32_t in = mulq15(rev_in[i], 2580);           /* 1/8 at -4 dB: level as before the allpass fix */
-        for (k = 0; k < 4u; k++) {
-            int32_t o = c[fx.comb_i[k]];
-            fx.comb_lp[k] = o + mulq15(fx.comb_lp[k] - o, 32767 - damp);
-            c[fx.comb_i[k]] = (int16_t)clamp(in + mulq15(fx.comb_lp[k], size), -32768, 32767);
-            if (++fx.comb_i[k] >= REV_COMB[k])
-                fx.comb_i[k] = 0;
-            a += o;
-            c += REV_COMB[k];
-        }
-        c = rev_ap;
-        for (k = 0; k < 2u; k++) {
-            int32_t o = c[fx.ap_i[k]];
-            int32_t v = a + (o >> 1);
-            c[fx.ap_i[k]] = (int16_t)clamp(v, -32768, 32767);
-            a = o - a;                                  /* Freeverb: out = buf - in (o - v is a notch comb) */
-            if (++fx.ap_i[k] >= REV_AP[k])
-                fx.ap_i[k] = 0;
-            c += REV_AP[k];
-        }
-        out[i] += a;
+        in[i] = mulq15(rev_in[i], 2580);                /* 1/8 at -4 dB: level as before the allpass fix */
+        a[i] = 0;
     }
+    for (k = 0; k < 4u; k++) {
+        uint32_t ci = fx.comb_i[k], len = REV_COMB[k];
+        int32_t lp = fx.comb_lp[k];
+        for (i = 0; i < n; i++) {
+            int32_t o = c[ci];
+            lp = o + mulq15(lp - o, idamp);
+            c[ci] = (int16_t)clamp(in[i] + mulq15(lp, size), -32768, 32767);
+            if (++ci >= len)
+                ci = 0;
+            a[i] += o;
+        }
+        fx.comb_i[k] = (uint16_t)ci;
+        fx.comb_lp[k] = lp;
+        c += len;
+    }
+    c = rev_ap;
+    for (k = 0; k < 2u; k++) {
+        uint32_t ai = fx.ap_i[k], len = REV_AP[k];
+        for (i = 0; i < n; i++) {
+            int32_t o = c[ai], x = a[i];
+            c[ai] = (int16_t)clamp(x + (o >> 1), -32768, 32767);
+            a[i] = o - x;                               /* Freeverb: out = buf - in (o - v is a notch comb) */
+            if (++ai >= len)
+                ai = 0;
+        }
+        fx.ap_i[k] = (uint16_t)ai;
+        c += len;
+    }
+    for (i = 0; i < n; i++)
+        out[i] += a[i];
 }
 
 /* HALL's helpers: m / 2^sh rounded towards zero (a product that feeds back must not floor: a loop of floors
@@ -420,7 +443,7 @@ static __attribute__((noinline)) void hall_gains(int32_t s)
 }
 
 /* an allpass diffuser over x[0 .. n) from q (its next samples, no wrap): its state rounded towards zero */
-static inline void hall_ap(int16_t *q, int32_t g, int32_t *x, uint32_t n)
+static __attribute__((noinline)) void hall_ap(int16_t *q, int32_t g, int32_t *x, uint32_t n)
 {
     uint32_t i;
     for (i = 0; i < n; i++) {
@@ -434,7 +457,7 @@ static inline void hall_ap(int16_t *q, int32_t g, int32_t *x, uint32_t n)
  * The gain's product: rounded to the nearest while the line is loud (lo 0: the tail decays as it should; a
  * truncation would make it die early, the sooner the quieter), towards zero once it is quiet (lo 1: the last
  * steps of the tail, which then ends in exact silence) */
-static inline void hall_end(const int16_t *b, int32_t f, int16_t *y, uint32_t n, int32_t g, int lo)
+static __attribute__((noinline)) void hall_end(const int16_t *b, int32_t f, int16_t *y, uint32_t n, int32_t g, int lo)
 {
     uint32_t i;
     if (lo)
@@ -446,8 +469,8 @@ static inline void hall_end(const int16_t *b, int32_t f, int16_t *y, uint32_t n,
 }
 /* a line's end over y[0 .. n) from b (no wrap), through the low-pass (kd, Q15; the state *lp and its step's
  * remainder *le), times its gain g (rounded as hall_end's) */
-static inline void hall_end_lp(const int16_t *b, int16_t *y, uint32_t n, int32_t g, int lo, int32_t *lp, int32_t *le,
-                               int32_t kd)
+static __attribute__((noinline)) void hall_end_lp(const int16_t *b, int16_t *y, uint32_t n, int32_t g, int lo,
+                                                  int32_t *lp, int32_t *le, int32_t kd)
 {
     uint32_t i;
     int32_t l = *lp, r = *le, e;
@@ -520,32 +543,39 @@ static __attribute__((noinline)) void rev_hall(const int32_t *rev_in, int32_t *o
         s = s >= HL_LEN[k] ? s - HL_LEN[k] : s;
         lo = (b[d] < 0 ? -b[d] : b[d]) + (b[s] < 0 ? -b[s] : b[s]) < HL_LOUD;
         if ((HL_LPM >> k) & 1u) {
-            HL_RUNS(d, HL_LEN[k], m, s, hall_end_lp(b + d, hl.y[k] + s, m, g, lo, &hl.lp[k], &hl.le[k], kd));
+            HL_RUNS(d, HL_LEN[k], m, s, hall_end_lp(b + d, hl.y[k] + s, m, g, lo, &hl.lp[k >> 1], &hl.le[k >> 1], kd));
         } else {
             HL_RUNS(d, HL_LEN[k], m, s, hall_end(b + d, f, hl.y[k] + s, m, g, lo));
         }
         b += HL_LEN[k] + 1u;
     }
     for (i = 0; i < HL_NC; i++) {
-        int32_t y0 = hl.y[0][i], y1 = hl.y[1][i], y2 = hl.y[2][i], y3 = hl.y[3][i];
-        int32_t y4 = hl.y[4][i], y5 = hl.y[5][i], y6 = hl.y[6][i], y7 = hl.y[7][i], x = hl.bx[i];
+        int16_t *yp = &hl.y[0][i];
+        int32_t y0 = yp[0 * HL_NC], y1 = yp[1 * HL_NC], y2 = yp[2 * HL_NC], y3 = yp[3 * HL_NC];
+        int32_t y4 = yp[4 * HL_NC], y5 = yp[5 * HL_NC], y6 = yp[6 * HL_NC], y7 = yp[7 * HL_NC], x = hl.bx[i];
+        int32_t l = y0 + y3 + y4 - y7, r = y1 + y2 + y5 + y6;
+        int32_t mm = (l + r) * HL_OUT, ss = (l - r) * HL_OUT;
         int32_t t, p0, p1, p2, p3, p4, p5, p6;
-        hl.l[i] = y0 + y3 + y4 - y7;                    /* the outputs */
-        hl.r[i] = y1 + y2 + y5 + y6;
+        out[2u * i] += (mp + mm) >> 1;                  /* back to 44.1 kHz, between samples */
+        out[2u * i + 1u] += mm;
+        rev_side[2u * i] = (sp + ss) >> 1;
+        rev_side[2u * i + 1u] = ss;
+        mp = mm;
+        sp = ss;
         /* the matrix: C = [0 1; -1 Q], Q (7 x 7) = chi(j - i), the quadratic character mod 7 (+1 at distances
          * 1 2 4, -1 at 3 5 6): row 1 + i of Q y = 2 (the three at +1) - (the sum of the 7) + y_1+i */
         t = y1 + y2 + y3 + y4 + y5 + y6 + y7;
         p0 = y2 + y3 + y5, p1 = y3 + y4 + y6, p2 = y4 + y5 + y7, p3 = y5 + y6 + y1;
         p4 = y6 + y7 + y2, p5 = y7 + y1 + y3, p6 = y1 + y2 + y4;
         y0 += t;
-        hl.y[0][i] = (int16_t)clamp(t + x, -32768, 32767);   /* (+ the send: signs spread over the rows) */
-        hl.y[1][i] = (int16_t)clamp(2 * p0 + y1 - y0 + x, -32768, 32767);
-        hl.y[2][i] = (int16_t)clamp(2 * p1 + y2 - y0 + x, -32768, 32767);
-        hl.y[3][i] = (int16_t)clamp(2 * p2 + y3 - y0 + x, -32768, 32767);
-        hl.y[4][i] = (int16_t)clamp(2 * p3 + y4 - y0 + x, -32768, 32767);
-        hl.y[5][i] = (int16_t)clamp(2 * p4 + y5 - y0 + x, -32768, 32767);
-        hl.y[6][i] = (int16_t)clamp(2 * p5 + y6 - y0 + x, -32768, 32767);
-        hl.y[7][i] = (int16_t)clamp(2 * p6 + y7 - y0 - x, -32768, 32767);
+        yp[0 * HL_NC] = (int16_t)clamp(t + x, -32768, 32767);   /* (+ the send: signs spread over the rows) */
+        yp[1 * HL_NC] = (int16_t)clamp(2 * p0 + y1 - y0 + x, -32768, 32767);
+        yp[2 * HL_NC] = (int16_t)clamp(2 * p1 + y2 - y0 + x, -32768, 32767);
+        yp[3 * HL_NC] = (int16_t)clamp(2 * p2 + y3 - y0 + x, -32768, 32767);
+        yp[4 * HL_NC] = (int16_t)clamp(2 * p3 + y4 - y0 + x, -32768, 32767);
+        yp[5 * HL_NC] = (int16_t)clamp(2 * p4 + y5 - y0 + x, -32768, 32767);
+        yp[6 * HL_NC] = (int16_t)clamp(2 * p5 + y6 - y0 + x, -32768, 32767);
+        yp[7 * HL_NC] = (int16_t)clamp(2 * p6 + y7 - y0 - x, -32768, 32767);
     }
     b = rev_comb;
     for (k = 0; k < HL_NL; k++) {                       /* back into the lines (and the mirror after a wrap) */
@@ -554,15 +584,6 @@ static __attribute__((noinline)) void rev_hall(const int32_t *rev_in, int32_t *o
         hl.i[k] = (uint16_t)d;
         b += HL_LEN[k] + 1u;
     }
-    for (i = 0; i < HL_NC; i++) {                       /* back to 44.1 kHz, between samples */
-        int32_t mm = (hl.l[i] + hl.r[i]) * HL_OUT, ss = (hl.l[i] - hl.r[i]) * HL_OUT;
-        out[2u * i] += (mp + mm) >> 1;
-        out[2u * i + 1u] += mm;
-        rev_side[2u * i] = (sp + ss) >> 1;
-        rev_side[2u * i + 1u] = ss;
-        mp = mm;
-        sp = ss;
-    }
     hl.m = mp, hl.s = sp;
     hl.side = 1;
 }
@@ -570,12 +591,12 @@ static __attribute__((noinline)) void rev_hall(const int32_t *rev_in, int32_t *o
 /* SPRING (see the top), added to out */
 static __attribute__((noinline)) void rev_spring(const int32_t *rev_in, int32_t *out, uint32_t n)
 {
-    uint32_t i, k, s = (uint32_t)song.g[G_RSIZE];
+    uint32_t i, k, s = (uint32_t)song.g[G_RSIZE], wp = fx.sp_w;
     int32_t g = 19661 + (int32_t)s * 85;                /* the loop's gain: 0.6 .. 0.93 */
     int32_t kl = 26000 - song.g[G_RDAMP] * 160;         /* its low-pass: ~9 kHz .. ~1.3 kHz */
     int32_t len = (int32_t)(1323u + ((s * 1323u) >> 7)) << 8, L, L2, L3, f, w;
+    int32_t lp = fx.sp_lp, hp = fx.sp_hp, he = fx.sp_he;
     int16_t *ln = rev_comb;
-    int32_t *ap = rev_u.sp;
     if (!fx.sp_size)
         fx.sp_size = len;
     fx.sp_size += clamp(len - fx.sp_size, -256, 256);   /* SIZE glides (a sample a block at most) */
@@ -585,30 +606,33 @@ static __attribute__((noinline)) void rev_spring(const int32_t *rev_in, int32_t 
     L2 = w >> 8;
     f = w & 255;
     L3 = (L * 3) >> 2;
-    for (i = 0; i < n; i++) {
-        uint32_t wp = fx.sp_w, j = (wp & 3u) * (SP_N + 1u);
+    for (i = 0; i < n; i++, wp++) {
+        int32_t *ap = &rev_u.sp[(wp & 3u) * (SP_N + 1u)];
         int32_t x = mulq15(rev_in[i], 2580), r = ln[(wp - (uint32_t)L) & SP_MASK], p, o;
         int32_t t0 = ln[(wp - (uint32_t)L2) & SP_MASK], t1 = ln[(wp - (uint32_t)L2 - 1u) & SP_MASK];
-        fx.sp_lp += mulq15(r - fx.sp_lp, kl);
-        o = fx.sp_lp * g;
+        lp += mulq15(r - lp, kl);
+        o = lp * g;
         x += (o + ((o >> 31) & 32767)) >> 15;           /* towards 0: a loop of floors would hold an offset */
-        o = x - fx.sp_hp + fx.sp_he;                    /* the low cut, its step's remainder kept (as */
-        fx.sp_he = o & 63;                              /* dc_block): no dead band to hold an offset in the loop */
-        fx.sp_hp += o >> 6;
-        x -= fx.sp_hp;
-        p = ap[j];                                      /* the chain: ap[j + k], stage k's output 4 samples ago */
-        ap[j] = x;
+        o = x - hp + he;                                /* the low cut, its step's remainder kept (as */
+        he = o & 63;                                    /* dc_block): no dead band to hold an offset in the loop */
+        hp += o >> 6;
+        x -= hp;
+        p = ap[0];                                      /* the chain: ap[k], stage k's output 4 samples ago */
+        ap[0] = x;
         for (k = 1; k <= SP_N; k++) {                   /* (lossless: bounded by the loop's input, no clamp) */
-            int32_t v = (x - ap[j + k]) * SP_A;         /* towards 0, as the loop's gain: floors would feed */
-            o = ap[j + k];                              /* the loop a little offset and noise for ever */
-            x = ((v + ((v >> 31) & 4095)) >> 12) + p;
+            o = ap[k];
+            int32_t v = (x - o) * SP_A;                 /* towards 0, as the loop's gain: floors would feed */
+            x = ((v + ((v >> 31) & 4095)) >> 12) + p;   /* the loop a little offset and noise for ever */
             p = o;
-            ap[j + k] = x;
+            ap[k] = x;
         }
         ln[wp & SP_MASK] = (int16_t)clamp(x, -32768, 32767);
-        fx.sp_w = (uint16_t)(wp + 1u);
         out[i] += (t0 + (((t1 - t0) * f) >> 8)) * 4 + ln[(wp - (uint32_t)L3) & SP_MASK] * 2;
     }
+    fx.sp_w = (uint16_t)wp;
+    fx.sp_lp = lp;
+    fx.sp_hp = hp;
+    fx.sp_he = he;
 }
 
 /* the reverb's buffers and states to silence (the model changed) */
@@ -619,10 +643,10 @@ static void rev_clear(void)
         rev_comb[i] = 0;
     for (i = 0; i < sizeof rev_u.ap / 2u; i++)          /* (int16: 997 of them, an odd count the int32 view misses one of) */
         rev_u.ap[i] = 0;
-    for (i = 0; i < 4u; i++)
+    for (i = 0; i < 4u; i++) {
         fx.comb_lp[i] = 0;
-    for (i = 0; i < HL_NL; i++)
         hl.lp[i] = hl.le[i] = 0;
+    }
     fx.sp_lp = fx.sp_hp = fx.sp_he = 0;
     hl.x = hl.m = hl.s = hl.hp = hl.he = 0;
 }
@@ -672,7 +696,7 @@ static __attribute__((noinline)) void cho_mode(const int32_t *cho_in, int32_t *w
                 fx.ph_s[k] = w;
             }
             fx.cho_y = clamp(x, -16384, 16384);
-            wet[i] = fx.cho_y << 3;
+            wet[i] = fx.cho_y * 8;
         }
     } else
     for (i = 0; i < n; i++) {                           /* CHORUS (with FEEDBACK), FLANGER */
@@ -680,7 +704,7 @@ static __attribute__((noinline)) void cho_mode(const int32_t *cho_in, int32_t *w
         fx.cho_ph += cinc;
         fx.cho_y = cho_read(cho_sweep(mode, fx.cho_ph, depth));
         fx.cho_w++;
-        wet[i] = fx.cho_y << 1;
+        wet[i] = fx.cho_y * 2;
     }
 }
 
@@ -700,7 +724,7 @@ static __attribute__((noinline)) void cho_st(const int32_t *cho_in, int32_t *wet
         sd[i] += y - y2;
         fx.cho_y = (y + y2) >> 1;
         fx.cho_w++;
-        wet[i] = fx.cho_y << 1;
+        wet[i] = fx.cho_y * 2;
     }
 }
 
@@ -716,7 +740,7 @@ static __attribute__((noinline)) void dly_mono(const int32_t *in, int32_t *wet, 
         fx.dly_lp += mulq15(x - fx.dly_lp, col);
         dly_buf[fx.dly_w & (DLY_LEN - 1u)] = (int16_t)clamp((in[i] >> 1) + mulq15(fx.dly_lp, fb), -32768, 32767);
         fx.dly_w++;
-        wet[i] += mulq15(x << 1, dmix);
+        wet[i] += mulq15(x * 2, dmix);
     }
 }
 
@@ -738,28 +762,24 @@ static inline int32_t mulq15z(int32_t x, int32_t g)     /* x g in Q15, towards 0
 static __attribute__((noinline)) void dly_stereo(const int32_t *inl, const int32_t *inr, int32_t *wet, int32_t *sd,
                                                  int32_t fb, int32_t col, int32_t dmix)
 {
-    uint32_t i, dl = delay_samples() >> 1, ping = fx.dmode == DM_PING;
+    uint32_t i, dl = delay_samples() >> 1, ping = fx.dmode == DM_PING, dw = fx.dly_w;
     int32_t kd = 32768 - (2 * col - ((col * col) >> 15));   /* the low-pass for two samples: (1 - c)^2 of the step left */
-    int32_t pl = fx.dpl, pr = fx.dpr, mp = fx.dmp, sp = fx.dsp;
+    int32_t pl = fx.dpl, pr = fx.dpr, mp = fx.dmp, sp = fx.dsp, fl = fx.dly_lp, fr = fx.dly_lpr;
     int16_t *bl = dly_buf, *br = dly_buf + DLY_HALF;
-    for (i = 0; i < HL_NC; i++) {
+    for (i = 0; i < HL_NC; i++, dw++) {
         int32_t xl = (pl + 2 * inl[2u * i] + inl[2u * i + 1u]) >> 2, xr = (pr + 2 * inr[2u * i] + inr[2u * i + 1u]) >> 2;
-        uint32_t w = fx.dly_w & (DLY_HALF - 1u), r = (fx.dly_w - dl) & (DLY_HALF - 1u);
-        int32_t yl = bl[r], yr = br[r], m, s;
+        uint32_t w = dw & (DLY_HALF - 1u), r = (dw - dl) & (DLY_HALF - 1u);
+        int32_t yl = bl[r], yr = br[r], m, s, fbl, fbr;
         pl = inl[2u * i + 1u];
         pr = inr[2u * i + 1u];
-        fx.dly_lp = yl + mulq15z(fx.dly_lp - yl, kd);   /* (towards the line: it reaches it, no offset kept) */
-        fx.dly_lpr = yr + mulq15z(fx.dly_lpr - yr, kd);
-        if (ping) {
-            bl[w] = (int16_t)clamp(((xl + xr) >> 2) + mulq15z(fx.dly_lpr, fb), -32768, 32767);
-            br[w] = (int16_t)clamp(mulq15z(fx.dly_lp, fb), -32768, 32767);
-        } else {
-            bl[w] = (int16_t)clamp((xl >> 1) + mulq15z(fx.dly_lp, fb), -32768, 32767);
-            br[w] = (int16_t)clamp((xr >> 1) + mulq15z(fx.dly_lpr, fb), -32768, 32767);
-        }
-        fx.dly_w++;
-        yl = mulq15(yl << 1, dmix);
-        yr = mulq15(yr << 1, dmix);
+        fl = yl + mulq15z(fl - yl, kd);                 /* (towards the line: it reaches it, no offset kept) */
+        fr = yr + mulq15z(fr - yr, kd);
+        fbl = mulq15z(fl, fb);
+        fbr = mulq15z(fr, fb);
+        bl[w] = (int16_t)clamp(ping ? ((xl + xr) >> 2) + fbr : (xl >> 1) + fbl, -32768, 32767);
+        br[w] = (int16_t)clamp(ping ? fbl : (xr >> 1) + fbr, -32768, 32767);
+        yl = mulq15(yl * 2, dmix);
+        yr = mulq15(yr * 2, dmix);
         m = (yl + yr) >> 1;
         s = (yl - yr) >> 1;
         wet[2u * i] += (mp + m) >> 1;
@@ -769,49 +789,15 @@ static __attribute__((noinline)) void dly_stereo(const int32_t *inl, const int32
         mp = m;
         sp = s;
     }
+    fx.dly_w = dw;
+    fx.dly_lp = fl, fx.dly_lpr = fr;
     fx.dpl = pl, fx.dpr = pr, fx.dmp = mp, fx.dsp = sp;
-}
-
-/* (2.5) a MODE change: this block the old mode's return fades out (rendered apart, ramped in: as rev_switch); then the
- * line is cleared a 32nd a block (32 blocks, 23 ms with no echoes: the two layouts don't read each other's), and the new
- * mode starts from silence. dly_tw, dly_ts: that block's return and side */
-#define DLY_NCLR 32u
-static int32_t dly_tw[CTL] __attribute__((section(".pool")));
-static int32_t dly_ts[CTL] __attribute__((section(".pool")));
-static __attribute__((noinline)) void dly_switch(const int32_t *in, const int32_t *inr, int32_t *wet, int32_t *sd,
-                                                 uint32_t n, int32_t fb, int32_t col, int32_t dmix)
-{
-    int32_t g = 65536, d = 65536 / (int32_t)n;
-    uint32_t i;
-    for (i = 0; i < n; i++)
-        dly_tw[i] = dly_ts[i] = 0;
-    if (fx.dmode == DM_MONO)
-        dly_mono(in, dly_tw, n, fb, col, dmix);
-    else
-        dly_stereo(in, inr, dly_tw, dly_ts, fb, col, dmix);
-    for (i = 0; i < n; i++, g -= d) {
-        wet[i] += mulq16(dly_tw[i], (uint32_t)g);
-        if (sd)
-            sd[i] += mulq16(dly_ts[i], (uint32_t)g);
-    }
-    fx.dclr = 1;
-}
-static __attribute__((noinline)) void dly_clear(uint32_t want)   /* a 32nd of the line; the last: the new MODE */
-{
-    uint32_t i, at = (fx.dclr - 1u) * (DLY_LEN / DLY_NCLR);
-    for (i = 0; i < DLY_LEN / DLY_NCLR; i++)
-        dly_buf[at + i] = 0;
-    if (++fx.dclr > DLY_NCLR) {
-        fx.dclr = 0;
-        fx.dmode = (uint8_t)want;
-        fx.dly_lp = fx.dly_lpr = fx.dpl = fx.dpr = fx.dmp = fx.dsp = 0;
-    }
 }
 
 #if FELUCCA_CPU2
 /* (Skiff 1.3, as Felucca 1.6.1, after Jangada) the dry mix and the sends, as each core adds its tracks into them (mx[1]
- * is the second core's, mix_block), and a track's own block (b; mx[0].b also the fade of a reverb model change, after
- * the tracks) */
+ * is the second core's, mix_block), and a track's own block (b; mx[0].b also the fade of a reverb / delay model change,
+ * after the tracks) */
 typedef struct { int32_t l[CTL], r[CTL], c[CTL], d[CTL], e[CTL], v[CTL], b[CTL]; } mixsum_t;   /* ((2.5) e: the delay's
                                                          * right send, a stereo MODE's; d its left, or MONO's) */
 static mixsum_t mx[2];
@@ -840,6 +826,40 @@ static int32_t part_buf[CTL];                            /* a part's block (mix_
 #define SM1_b part_buf
 #endif
 
+/* (2.5) a MODE change: this block the old mode's return fades out (rendered apart into part_buf / rev_side, ramped in:
+ * as rev_switch); then the line is cleared a 32nd a block (32 blocks, 23 ms with no echoes: the two layouts don't read
+ * each other's), and the new mode starts from silence */
+#define DLY_NCLR 32u
+static __attribute__((noinline)) void dly_switch(const int32_t *in, const int32_t *inr, int32_t *wet, int32_t *sd,
+                                                 uint32_t n, int32_t fb, int32_t col, int32_t dmix)
+{
+    int32_t *tw = part_buf, *ts = rev_side, g = 65536, d = 65536 / (int32_t)n;
+    uint32_t i;
+    for (i = 0; i < n; i++)
+        tw[i] = ts[i] = 0;
+    if (fx.dmode == DM_MONO)
+        dly_mono(in, tw, n, fb, col, dmix);
+    else
+        dly_stereo(in, inr, tw, ts, fb, col, dmix);
+    for (i = 0; i < n; i++, g -= d) {
+        wet[i] += mulq16(tw[i], (uint32_t)g);
+        if (sd)
+            sd[i] += mulq16(ts[i], (uint32_t)g);
+    }
+    fx.dclr = 1;
+}
+static __attribute__((noinline)) void dly_clear(uint32_t want)   /* a 32nd of the line; the last: the new MODE */
+{
+    uint32_t i, at = (fx.dclr - 1u) * (DLY_LEN / DLY_NCLR);
+    for (i = 0; i < DLY_LEN / DLY_NCLR; i++)
+        dly_buf[at + i] = 0;
+    if (++fx.dclr > DLY_NCLR) {
+        fx.dclr = 0;
+        fx.dmode = (uint8_t)want;
+        fx.dly_lp = fx.dly_lpr = fx.dpl = fx.dpr = fx.dmp = fx.dsp = 0;
+    }
+}
+
 /* the model changed (to rt): the old one's block fades out (HALL's stereo difference with it), its buffers are
  * cleared, the new one starts from silence */
 static __attribute__((noinline)) void rev_switch(const int32_t *rev_in, int32_t *wet, uint32_t n, int32_t rt)
@@ -860,7 +880,6 @@ static __attribute__((noinline)) void rev_switch(const int32_t *rev_in, int32_t 
 /* process the three buses for one block; sends in (the delay's left and right: (2.5) dly_inr in a stereo MODE only),
  * wet out (the same to both sides; HALL's stereo difference in rev_side, hl.side set; (2.5) the chorus's and the
  * delay's in a stereo MODE too) */
-static int32_t fx_sd[CTL] __attribute__((section(".pool")));   /* (2.5) the chorus's and the delay's left minus right */
 static void fx_buses(const int32_t *cho_in, const int32_t *dly_in, const int32_t *dly_inr, const int32_t *rev_in,
                      int32_t *wet, uint32_t n)
 {
@@ -869,7 +888,12 @@ static void fx_buses(const int32_t *cho_in, const int32_t *dly_in, const int32_t
     int32_t dmix = song.g[G_DMIX] * 258;
     int32_t depth = song.g[G_CDEPTH], rt;
     uint32_t cinc = LFO_INC[song.g[G_CRATE] & 127] / CTL;
-    int32_t *sd = fx.dmode != DM_MONO ? fx_sd : 0;      /* ((2.5) a stereo MODE running: the sides) */
+#if FELUCCA_CPU2
+    int32_t *sd = fx.dmode != DM_MONO ? mx[1].l : 0;    /* ((2.5) a stereo MODE running: core 1 is idle after C1_WAIT) */
+#else
+    int32_t fx_sd[CTL];
+    int32_t *sd = fx.dmode != DM_MONO ? fx_sd : 0;
+#endif
     perf_dub_dly(&fb, &dmix);                           /* ((phase 9) DUB's) */
     if (sd)
         for (i = 0; i < n; i++)
@@ -882,7 +906,7 @@ static void fx_buses(const int32_t *cho_in, const int32_t *dly_in, const int32_t
     for (i = 0; i < n; i++) {                           /* chorus: modulated short delay, 5..15 ms */
         cho_buf[fx.cho_w & (CHO_LEN - 1u)] = (int16_t)clamp(cho_in[i] >> 1, -32768, 32767);
         fx.cho_ph += cinc;
-        wet[i] = cho_read(cho_sweep(0u, fx.cho_ph, depth)) << 1;   /* (Q8: read between samples) */
+        wet[i] = cho_read(cho_sweep(0u, fx.cho_ph, depth)) * 2;   /* (Q8: read between samples) */
         fx.cho_w++;
     }
     if (fx.dclr)                                        /* ((2.5) the delay: its MODE changed, the line clearing; */
@@ -969,10 +993,12 @@ typedef struct {
     uint8_t type;                       /* the type running */
     uint8_t cnt;                        /* CRUSH: samples left of the held one */
     uint16_t wp;                        /* FLANG / CHOR: the line's next write */
-    uint32_t ph;                        /* the sweep's phase */
-    int32_t hp, lp1, lp2, dc, hold;     /* low cut (Q8), the two low-passes, DC blocker (Q8), CRUSH's held sample */
-    int32_t px[IN_ST], py[IN_ST], fb;   /* PHASR: each stage's last input and output, the fed back */
-    int16_t line[IL_LEN];               /* FLANG / CHOR, at an eighth (headroom; (2.5, #101) a quarter before) */
+    union {                             /* mutually exclusive per TYPE (track_insert memsets on start) */
+        struct { int32_t hp, lp1, lp2, dc, hold; } drv;
+        struct { uint32_t ph; int32_t dc, fb, px[IN_ST], py[IN_ST]; } phs;
+        int32_t flt[6];                 /* FILTR: b, d, e state pairs */
+        struct { uint32_t ph; int32_t dc; int16_t line[IL_LEN]; };   /* FLANG / CHOR (at an eighth) */
+    };
 } ins_t;
 static ins_t ins[NTRK] __attribute__((section(".pool")));
 
@@ -995,39 +1021,61 @@ static inline uint32_t ins_bits_sh(int32_t a) { return 15u - (uint32_t)(clamp(a,
 static __attribute__((noinline)) void ins_drive(ins_t *s, const track_t *t, int32_t *b, uint32_t n, int32_t tw)
 {
     uint32_t i, ty = s->type, crush = ty == IT_CRUSH, sh = ins_bits_sh(t->p[P_IA]);
-    uint32_t hold = INS_HOLD[clamp(t->p[P_IB], 0, 127) >> 3];
+    uint32_t hold = INS_HOLD[clamp(t->p[P_IB], 0, 127) >> 3], cnt = s->cnt;
     int32_t a = t->p[P_IA], g = 4096 + a * a * 3;       /* DRIVE, Q12: 1x .. 12.8x, gentle at first */
     int32_t k = ins_lpk(crush ? t->p[P_IC] : t->p[P_IB]), lvl = crush ? 4096 : LEVEL_Q12[t->p[P_IC] & 127];
+    int32_t w = s->w, hp = s->drv.hp, lp1 = s->drv.lp1, lp2 = s->drv.lp2, dc = s->drv.dc, h = s->drv.hold;
     for (i = 0; i < n; i++) {
         int32_t x = b[i], y, v;
-        s->w += clamp(tw - s->w, -SL_SLOPE, SL_SLOPE);
+        w += clamp(tw - w, -SL_SLOPE, SL_SLOPE);
         if (crush) {
-            if (!s->cnt) {
-                s->hold = ins_shape(IT_CRUSH, clamp(x, -262144, 262143), sh);
-                s->cnt = (uint8_t)hold;
+            if (!cnt) {
+                h = ins_shape(IT_CRUSH, clamp(x, -262144, 262143), sh);
+                cnt = hold;
             }
-            s->cnt--;
-            y = s->hold;
+            cnt--;
+            y = h;
         } else {
-            s->hp += ((x << 8) - s->hp) >> 8;            /* ~27 Hz low cut (Q8: no offset left by the rounding) */
-            v = clamp(x - (s->hp >> 8), -230000, 230000);
-            y = ins_shape(ty, ((v >> 3) * g) >> 9, 0);    /* (>> 3 first: 32 bits) */
+            int32_t u;
+            hp += ((x * 256) - hp) >> 8;                 /* ~27 Hz low cut (Q8: no offset left by the rounding) */
+            v = clamp(x - (hp >> 8), -230000, 230000);
+            u = ((v >> 3) * g) >> 9;                    /* (>> 3 first: 32 bits) */
+            if (ty == IT_HARD) {
+                y = clamp(u, -24000, 24000);
+            } else if (ty == IT_FOLD) {
+                int32_t f = (int32_t)((uint32_t)(u + 16384) & 0xFFFFu) - 32768;
+                f = 16384 - (f < 0 ? -f : f);
+                y = f + (f >> 1);
+            } else if (ty == IT_FUZZ && u > 0) {
+                y = u > 20000 ? 20000 : u;
+            } else {
+                y = softclip(u);
+                if (ty == IT_FUZZ)
+                    y >>= 1;
+            }
         }
         y <<= 4;                                        /* (x16: the low cutoffs' rounding leaves no offset) */
-        v = mulq16(y - s->lp1, (uint32_t)k);             /* TONE / LPF: two one-pole low-passes */
-        y = v + s->lp1;
-        s->lp1 = y + v;
-        v = mulq16(y - s->lp2, (uint32_t)k);
-        y = v + s->lp2;
-        s->lp2 = y + v;
+        v = mulq16(y - lp1, (uint32_t)k);               /* TONE / LPF: two one-pole low-passes */
+        y = v + lp1;
+        lp1 = y + v;
+        v = mulq16(y - lp2, (uint32_t)k);
+        y = v + lp2;
+        lp2 = y + v;
         y = (y + 8) >> 4;
         if (!crush) {
             y = (y * lvl) >> 12;                        /* LEVEL */
-            s->dc += ((y << 8) - s->dc) >> 9;           /* DC blocker, ~14 Hz (FUZZ's lopsided halves) */
-            y -= s->dc >> 8;
+            dc += ((y * 256) - dc) >> 9;                 /* DC blocker, ~14 Hz (FUZZ's lopsided halves) */
+            y -= dc >> 8;
         }
-        b[i] = pf_mix(x, y, s->w);
+        b[i] = pf_mix(x, y, w);
     }
+    s->w = w;
+    s->cnt = (uint8_t)cnt;
+    s->drv.hp = hp;
+    s->drv.lp1 = lp1;
+    s->drv.lp2 = lp2;
+    s->drv.dc = dc;
+    s->drv.hold = h;
 }
 
 /* PHASR, FLANG, CHOR: the sweep at RATE (one LFO per track), DEPTH, FDBK */
@@ -1036,85 +1084,97 @@ static __attribute__((noinline)) void ins_swept(ins_t *s, const track_t *t, int3
     uint32_t i, inc = LFO_INC[clamp(t->p[P_IA], 0, 127)] / CTL, dep = (uint32_t)clamp(t->p[P_IB], 0, 127);
     int32_t c = clamp(t->p[P_IC], 0, 127);
     if (s->type == IT_PHASER) {                         /* the coefficients a block at a time (at its middle) */
-        uint32_t tr = ins_tri(s->ph + (n >> 1) * inc), q = 32768u + (uint32_t)(((int32_t)tr - 32768) * (int32_t)dep / 127);
+        uint32_t tr = ins_tri(s->phs.ph + (n >> 1) * inc), q = 32768u + (uint32_t)(((int32_t)tr - 32768) * (int32_t)dep / 127);
         int32_t a = IN_PH_A[q >> 11] + (((IN_PH_A[(q >> 11) + 1u] - IN_PH_A[q >> 11]) * (int32_t)(q & 2047u)) >> 11);
         int32_t fbk = c * 180;                          /* 0 .. 0.7, Q15 */
+        int32_t w = s->w, fb = s->phs.fb, dc = s->phs.dc;
+        int32_t *px = s->phs.px, *py = s->phs.py;
         for (i = 0; i < n; i++) {
-            int32_t x = b[i], xs = clamp((x + 4) >> 3, -16383, 16383), u = xs + ((s->fb * fbk + 16384) >> 15), y = u;
+            int32_t x = b[i], xs = clamp((x + 4) >> 3, -16383, 16383), u = xs + ((fb * fbk + 16384) >> 15), y = u;
             uint32_t st;
-            s->w += clamp(tw - s->w, -SL_SLOPE, SL_SLOPE);
+            w += clamp(tw - w, -SL_SLOPE, SL_SLOPE);
             for (st = 0; st < IN_ST; st++) {            /* y = a (u - y1) + u1 */
-                y = clamp(s->px[st] + ((a * (u - s->py[st]) + 8192) >> 14), -65535, 65535);
-                s->px[st] = u;
-                s->py[st] = y;
+                y = clamp(px[st] + ((a * (u - py[st]) + 8192) >> 14), -65535, 65535);
+                px[st] = u;
+                py[st] = y;
                 u = y;
             }
-            s->fb = clamp(y, -32767, 32767);
+            fb = clamp(y, -32767, 32767);
             y <<= 2;                                    /* (y: at an eighth) */
-            s->dc += ((y << 8) - s->dc) >> 9;           /* DC blocker, ~14 Hz (a clipped loud input is lopsided) */
-            b[i] = pf_mix(x, (x >> 1) + y - (s->dc >> 8), s->w);   /* (dry + all-passed) / 2 */
+            dc += ((y * 256) - dc) >> 9;                 /* DC blocker, ~14 Hz (a clipped loud input is lopsided) */
+            b[i] = pf_mix(x, (x >> 1) + y - (dc >> 8), w);   /* (dry + all-passed) / 2 */
         }
-        s->ph += n * inc;
+        s->w = w;
+        s->phs.fb = fb;
+        s->phs.dc = dc;
+        s->phs.ph += n * inc;
         return;
     }
     {
         int32_t chorus = s->type == IT_CHORUS, fbk = c * (chorus ? 103 : 219);   /* 0 .. 0.4 / 0 .. 0.85, Q15 */
-        uint32_t dq = dep * 516u;                       /* DEPTH, Q16 */
-        for (i = 0; i < n; i++, s->ph += inc) {
+        int32_t w = s->w, dc = s->dc;
+        uint32_t dq = dep * 516u, ph = s->ph, wp = s->wp;   /* DEPTH, Q16 */
+        int16_t *line = s->line;
+        for (i = 0; i < n; i++, ph += inc) {
             int32_t x = b[i], r0, r1, v, fr;
             uint32_t d;                                 /* the delay, Q16 samples */
-            s->w += clamp(tw - s->w, -SL_SLOPE, SL_SLOPE);
+            w += clamp(tw - w, -SL_SLOPE, SL_SLOPE);
             if (chorus) {
-                d = (uint32_t)((140 << 16) + ((osc_sine(s->ph) * (int32_t)dep * 50) >> 5));   /* 3.2 +- 2.3 ms */
+                d = (uint32_t)((140 << 16) + ((osc_sine(ph) * (int32_t)dep * 50) >> 5));   /* 3.2 +- 2.3 ms */
             } else {
-                uint32_t tr = ins_tri(s->ph), sw = (tr * tr) >> 16;   /* longer near the short end */
+                uint32_t tr = ins_tri(ph), sw = (tr * tr) >> 16;   /* longer near the short end */
                 d = (11u << 16) + 209u * (((sw >> 1) * dq) >> 15);  /* 0.25 .. 5 ms */
             }
-            r0 = (int32_t)(s->wp - (d >> 16)) & (int32_t)(IL_LEN - 1u);
+            r0 = (int32_t)(wp - (d >> 16)) & (int32_t)(IL_LEN - 1u);
             r1 = (r0 - 1) & (int32_t)(IL_LEN - 1u);
             fr = (int32_t)((d >> 1) & 0x7FFFu);
-            v = s->line[r0] + (((s->line[r1] - s->line[r0]) * fr) >> 15);
-            s->line[s->wp] = (int16_t)clamp((x >> 3) + (softclip(mulq15(v, fbk) * 2) >> 1), -32767, 32767);   /* ((2.5,
-                                                 * #101) an eighth: room to |x| 262143; a quarter clipped the loud chords
-                                                 * of 18 of 150 presets at 131071, harsh as MIX rose, until they faded.
-                                                 * The feedback's soft clip at the level it had: a quarter's) */
-            s->wp = (uint16_t)((s->wp + 1u) & (IL_LEN - 1u));
+            v = line[r0] + (((line[r1] - line[r0]) * fr) >> 15);
+            line[wp] = (int16_t)clamp((x >> 3) + (softclip(mulq15(v, fbk) * 2) >> 1), -32767, 32767);
+            wp = (wp + 1u) & (IL_LEN - 1u);
             v <<= 2;                                    /* (v: at a half, as the dry's x >> 1) */
-            s->dc += ((v << 8) - s->dc) >> 9;           /* DC blocker (the line's clip on a loud lopsided wave) */
-            b[i] = pf_mix(x, (x >> 1) + v - (s->dc >> 8), s->w);   /* (dry + delayed) / 2 */
+            dc += ((v * 256) - dc) >> 9;                 /* DC blocker (the line's clip on a loud lopsided wave) */
+            b[i] = pf_mix(x, (x >> 1) + v - (dc >> 8), w);   /* (dry + delayed) / 2 */
         }
+        s->w = w;
+        s->dc = dc;
+        s->ph = ph;
+        s->wp = (uint16_t)wp;
     }
 }
 
 /* (2.5, the user's 6B) FILTR: ANALOG's 2-pole state-variable filter (dsp.c tsvf, trapezoidal: stable as CUTOFF sweeps)
  * at CUTOFF (A) and RES (B), its output by SHAPE (C): LP (0) into BP (64) into HP (127), the two beside it blended; BP
  * level-matched (k v1: at the cutoff as loud as LP's flat part), so a sweep of SHAPE keeps its level. The signal at a
- * half in it (its states within +-150000; RES's peak clips there, as ANALOG's). Its two states at z: ((2.7, #119) one
- * pair a signal, track_insert's) PHASR's px and py, which FILTR never runs with: no new RAM */
-static __attribute__((noinline)) void ins_filter(ins_t *s, int32_t *z, const track_t *t, int32_t *b, uint32_t n,
+ * half in it (its states within +-150000; RES's peak clips there, as ANALOG's). */
+typedef struct {
+    tsvf_t c;
+    int32_t k, wl, wb, wh;
+} ins_flt_p_t;
+static __attribute__((noinline)) void ins_filter(ins_t *s, int32_t *z, const ins_flt_p_t *fp, int32_t *b, uint32_t n,
                                                  int32_t tw)
 {
-    tsvf_t c;
-    int32_t sh = clamp(t->p[P_IC], 0, 127), k = 8192 - clamp(t->p[P_IB], 0, 127) * 7600 / 127;   /* damping, Q12 */
-    int32_t wl = sh < 64 ? (64 - sh) * 64 : 0, wh = sh > 64 ? (sh - 64) * 4096 / 63 : 0, wb = 4096 - wl - wh;   /* Q12 */
+    int32_t a1 = fp->c.a1, a2 = fp->c.a2, a3 = fp->c.a3, k = fp->k, wl = fp->wl, wb = fp->wb, wh = fp->wh;
+    int32_t w = s->w, z0 = z[0], z1 = z[1];
     uint32_t i;
-    tsvf_coef_k(&c, clamp(t->p[P_IA], 0, 127) << 8, k);
     for (i = 0; i < n; i++) {
-        int32_t x = b[i], in = clamp(x, -262143, 262143) >> 1, v3 = in - z[1], v1, v2, bp;   /* (|HP| x 4096 < 2^31) */
-        s->w += clamp(tw - s->w, -SL_SLOPE, SL_SLOPE);
-        v1 = (c.a1 * z[0] + c.a2 * v3 + 4096) >> 13;    /* (rounded: floored, the integrators turned its bias into a DC */
-        v2 = z[1] + ((c.a2 * z[0] + c.a3 * v3 + 4096) >> 13);   /* of ~7 % at a low CUTOFF) */
-        z[0] = clamp(2 * v1 - z[0], -150000, 150000);
-        z[1] = clamp(2 * v2 - z[1], -150000, 150000);
+        int32_t x = b[i], in = clamp(x, -262143, 262143) >> 1, v3 = in - z1, v1, v2, bp;   /* (|HP| x 4096 < 2^31) */
+        w += clamp(tw - w, -SL_SLOPE, SL_SLOPE);
+        v1 = (a1 * z0 + a2 * v3 + 4096) >> 13;          /* (rounded: floored, the integrators turned its bias into a DC */
+        v2 = z1 + ((a2 * z0 + a3 * v3 + 4096) >> 13);   /* of ~7 % at a low CUTOFF) */
+        z0 = clamp(2 * v1 - z0, -150000, 150000);
+        z1 = clamp(2 * v2 - z1, -150000, 150000);
         bp = (k * v1) >> 12;
-        b[i] = pf_mix(x, (v2 * wl + bp * wb + (in - bp - v2) * wh) >> 11, s->w);   /* (Q12 shares, x2: the half back) */
+        b[i] = pf_mix(x, (v2 * wl + bp * wb + (in - bp - v2) * wh) >> 11, w);   /* (Q12 shares, x2: the half back) */
     }
+    z[0] = z0;
+    z[1] = z1;
+    s->w = w;
 }
 
-/* the INSERT at rest at once (mix_part: TYPE turned OFF while the part was silent, its fade never ran) */
-static __attribute__((noinline)) AUDIO_RAM void ins_rest(track_t *t)
+/* the INSERT at rest at once (mix_part: TYPE turned OFF while the part was silent, its fade never ran; XIP) */
+static __attribute__((noinline)) void ins_rest(track_t *t)
 {
-    memset(&ins[(uint32_t)(t - trk) % NTRK], 0, sizeof(ins_t));
+    memset(&ins[trk_index(t)], 0, sizeof(ins_t));
     t->ins_run = 0;
 }
 
@@ -1122,7 +1182,7 @@ static __attribute__((noinline)) AUDIO_RAM void ins_rest(track_t *t)
  * mix_spread's side signals, or 0: FILTR runs them as b, each with its states, from the same wet share) */
 static __attribute__((noinline)) void track_insert(track_t *t, int32_t *b, int32_t *d, int32_t *e, uint32_t n)
 {
-    ins_t *s = &ins[(uint32_t)(t - trk) % NTRK];
+    ins_t *s = &ins[trk_index(t)];
     int32_t ty = clamp(t->p[P_ITYPE], 0, IT_N - 1), tw;
     if (s->type != ty && !s->w)                         /* faded out: the new type from rest */
         s->type = (uint8_t)ty;
@@ -1136,15 +1196,21 @@ static __attribute__((noinline)) void track_insert(track_t *t, int32_t *b, int32
         s->type = (uint8_t)ty;
     }
     if (s->type == IT_FILTER) {
-        int32_t w0 = s->w;
-        ins_filter(s, s->px, t, b, n, tw);
+        ins_flt_p_t fp;
+        int32_t sh = clamp(t->p[P_IC], 0, 127), w0 = s->w;
+        fp.k = 8192 - clamp(t->p[P_IB], 0, 127) * 7600 / 127;   /* damping, Q12 */
+        fp.wl = sh < 64 ? (64 - sh) * 64 : 0;
+        fp.wh = sh > 64 ? (sh - 64) * 4096 / 63 : 0;
+        fp.wb = 4096 - fp.wl - fp.wh;
+        tsvf_coef_k(&fp.c, clamp(t->p[P_IA], 0, 127) << 8, fp.k);
+        ins_filter(s, s->flt, &fp, b, n, tw);
         if (d) {
             s->w = w0;
-            ins_filter(s, s->px + 2, t, d, n, tw);
+            ins_filter(s, s->flt + 2, &fp, d, n, tw);
         }
         if (e) {
             s->w = w0;
-            ins_filter(s, s->py, t, e, n, tw);
+            ins_filter(s, s->flt + 4, &fp, e, n, tw);
         }
     } else if (s->type >= IT_PHASER)
         ins_swept(s, t, b, n, tw);
@@ -1196,9 +1262,10 @@ static __attribute__((noinline)) AUDIO_RAM void lpan_mix(track_t *t, const int32
     int32_t lvl = LEVEL_Q12[t->p[P_LEVEL] & 127], pan = t->p[P_PAN];
     int32_t gl = 4096 - (pan > 0 ? pan * 64 : 0), gr = 4096 + (pan < 0 ? pan * 64 : 0);
     int32_t c = t->p[P_CHOR] * 258, dl = t->p[P_DLY] * 258, r = t->p[P_REV] * 258, pk = t->peak, de;
-    int32_t xmax = c > dl ? c : dl;
+    int32_t m = c > dl ? c : dl, xmax;
     uint32_t i;
-    xmax = 0x7FFFFFFF / ((xmax > r ? xmax : r) | 1);
+    m = (m > r ? m : r) | 1;
+    xmax = m <= 4096 ? 524287 : 0x7FFFFFFF / m;
     de = dly_send_r(&dl, gl, gr);
     for (i = 0; i < n; i++) {
         int32_t x = lvl_mul(b[i], lvl), a = x < 0 ? -x : x, xs = clamp(x, -xmax, xmax);
@@ -1220,16 +1287,23 @@ static __attribute__((noinline)) AUDIO_RAM void lpan_mix(track_t *t, const int32
 }
 static __attribute__((noinline)) AUDIO_RAM void mix_spread(track_t *t, int32_t *b, uint32_t n SM_DECL)
 {
-    int32_t *d = SPREAD_BUF(t), *e = t->lpan_on ? LPAN_BUF(t) : 0;
-    uint32_t i, k = (uint32_t)(t - trk);
+#if FELUCCA_CPU2
+    uint32_t ci = (uint32_t)(sm - mx);
+#else
+    uint32_t ci = 0u;
+#endif
+    int32_t *d = SPREAD_BUF(ci), *e = t->lpan_on ? LPAN_BUF(ci) : 0;
+    uint32_t i, k = trk_index(t);
     int32_t lvl = LEVEL_Q12[t->p[P_LEVEL] & 127], pan = t->p[P_PAN], s = (t->p[P_SPRD] + 1) >> 1;
     int32_t pa = clamp(pan - s, -64, 63), pb = clamp(pan + s, -64, 63);
     int32_t gla = 4096 - (pa > 0 ? pa * 64 : 0), gra = 4096 + (pa < 0 ? pa * 64 : 0);
     int32_t glb = 4096 - (pb > 0 ? pb * 64 : 0), grb = 4096 + (pb < 0 ? pb * 64 : 0);
     int32_t glm = (gla + glb) >> 1, grm = (gra + grb) >> 1, gld = (gla - glb) >> 1, grd = (gra - grb) >> 1;
     int32_t c = t->p[P_CHOR] * 258, dl = t->p[P_DLY] * 258, r = t->p[P_REV] * 258, pk = t->peak, de;
-    int32_t xmax = c > dl ? c : dl;
-    xmax = 0x7FFFFFFF / ((xmax > r ? xmax : r) | 1);
+    int32_t m = c > dl ? c : dl, xmax;
+    (void)ci;
+    m = (m > r ? m : r) | 1;
+    xmax = m <= 4096 ? 524287 : 0x7FFFFFFF / m;
     de = dly_send_r(&dl, glm, grm);                     /* ((2.5) a stereo MODE: by the spread's middle) */
     if (!e)
         for (i = 0; i < n; i++)
@@ -1241,12 +1315,12 @@ static __attribute__((noinline)) AUDIO_RAM void mix_spread(track_t *t, int32_t *
     if (((pf.mute >> k) & 1u) || t->p[P_MUTE] || pf.mg[k] != 32768) {   /* (the mute's ramp on both: from the same start,
                                                                           * the same; (2.0) a MUTE's too) */
         int32_t g0 = pf.mg[k];
-        AUDIO_FAR(perf_mute)(k, b, n);
+        perf_mute(k, b, n);
         pf.mg[k] = g0;
-        AUDIO_FAR(perf_mute)(k, d, n);
+        perf_mute(k, d, n);
         if (e) {
             pf.mg[k] = g0;
-            AUDIO_FAR(perf_mute)(k, e, n);
+            perf_mute(k, e, n);
         }
     }
     if ((duck_on >> k) & 1u) {                          /* (the DUCK's gains: the same on both) */
@@ -1331,62 +1405,69 @@ static __attribute__((noinline)) void smx_render(track_t *t, voice_t *v, uint32_
 
 /* one synth part into the dry mix and the sends (of sm: mx[0]; mx[1] on the second core); a part with no voice sounding
  * costs the LFO tick and a cleared buffer only (after the DIST tail has run out) */
-#if FELUCCA_CPU2
-static __attribute__((noinline)) AUDIO_RAM void mix_part(track_t *t, uint32_t n SM_DECL)   /* (either core runs it: out of
-                                                                                          * the ISR; (2.5) from RAM) */
-#else
-static void mix_part(track_t *t, uint32_t n SM_DECL)
-#endif
+static __attribute__((noinline)) AUDIO_RAM void mix_part_idle(track_t *t, uint32_t n)
+{
+    sl_t *slp = &sl[trk_index(t)];
+    if (slp->pos + n < slp->len)
+        slp->pos += n;
+    else
+        AUDIO_FAR(slicer_track)(t, 0, n);
+    if (t->ins_run && !t->p[P_ITYPE])
+        AUDIO_FAR(ins_rest)(t);
+}
+/* Both builds call the same RAM helpers. Keep this in RAM even on one core so direct
+ * calls stay within the target's branch range. */
+static __attribute__((noinline)) AUDIO_RAM void mix_part(track_t *t, uint32_t n SM_DECL)
 {
     int32_t *b = SM(b);
-    uint32_t i;
+    uint32_t i, ti = trk_index(t);
+    sl_t *slp = &sl[ti];
 #if FELUCCA_CPU2
-    uint32_t nr;
+    uint32_t ci = (uint32_t)(sm - mx), nr;
+#else
+    uint32_t ci = 0u;
 #endif
     mod_begin(t);                                       /* the matrix's per-block values into t->p (mod.c) */
     t->lpan_on = drum_engine(t->engine) && lanes_panned(t);   /* ((2.0, #36) a kit with a lane panned: mix_spread) */
     t->spread_on = !t->lpan_on && t->p[P_SPRD] > 0 &&   /* ((1.3) mix_spread; (2.0) a panned kit's lanes, not SPREAD) */
                    (trk_vmode(t) == V_POLY || trk_vmode(t) == V_UNISON);
 #if FELUCCA_CPU2
-    vs_sm[(uint32_t)(t - trk) % NPART] = sm;            /* ((#21) smx_render's sums) */
-    nr = track_render(t, b, n);
-    part_cost[(uint32_t)(t - trk) % NPART] = (uint16_t)(nr * ENG_VCOST[t->engine % NENGINES] + (nr || t->tail ? 60u : 0u));
+    vs_sm[ti] = sm;                                     /* ((#21) smx_render's sums) */
+    nr = track_render_c(t, b, n, ci);
+    part_cost[ti] = (uint16_t)(nr * ENG_VCOST[t->engine < NENGINES ? t->engine : 0u] + (nr || t->tail ? 60u : 0u));
     if (nr)
 #else
-    if (track_render(t, b, n))
+    if (track_render_c(t, b, n, ci))
 #endif
         t->tail = t->p[P_ITYPE] ? 64 : 16;              /* blocks of DIST / INSERT state to run out after the last
                                                          * voice ((1.3) the INSERT's: 46 ms, a flanger's feedback) */
     else if ((!t->tail || !(t->p[P_DIST] | t->p[P_ITYPE]) || !--t->tail) && !slicer_busy(t)) {
-        slicer_track(t, 0, n);                          /* (the SLICER's step clock runs on) */
-        if (t->ins_run && !t->p[P_ITYPE])
-            ins_rest(t);                                /* ((1.3) TYPE OFF while silent: no fade-out left for the next
-                                                         * note) */
-        if (MOD(t).on)
-            mod_end(t);
-        return;
+        mix_part_idle(t, n);
+        goto done;
     }
     if (t->spread_on | t->lpan_on) {                   /* ((1.3) SPREAD: its own mix, mix_spread; (2.0) a kit panned) */
         mix_spread(t, b, n SM_ARG(sm));
-        if (MOD(t).on)
-            mod_end(t);
-        return;
+        goto done;
     }
     {
         int32_t lvl = LEVEL_Q12[t->p[P_LEVEL] & 127], pan = t->p[P_PAN];
         int32_t gl = 4096 - (pan > 0 ? pan * 64 : 0), gr = 4096 + (pan < 0 ? pan * 64 : 0);
         int32_t c = t->p[P_CHOR] * 258, d = t->p[P_DLY] * 258, r = t->p[P_REV] * 258, pk = t->peak, de;
-        int32_t xmax = c > d ? c : d;
-        xmax = 0x7FFFFFFF / ((xmax > r ? xmax : r) | 1);   /* sends: loud chords at a high LEVEL */
+        int32_t m = c > d ? c : d, xmax;
+        m = (m > r ? m : r) | 1;
+        xmax = m <= 4096 ? 524287 : 0x7FFFFFFF / m;     /* sends: loud chords at a high LEVEL */
         de = dly_send_r(&d, gl, gr);                    /* ((2.5) a stereo MODE: the delay's send by the PAN) */
         track_dist(t, b, n);
         if (t->p[P_ITYPE] | t->ins_run)
             AUDIO_FAR(track_insert)(t, b, 0, 0, n);     /* ((1.3) the INSERT: off, nothing) */
-        slicer_track(t, b, n);                          /* slicer.c: before the level, pan and sends */
-        if (((pf.mute >> (t - trk)) & 1u) || t->p[P_MUTE] || pf.mg[t - trk] != 32768)   /* perform.c (RAM): a black */
-            AUDIO_FAR(perf_mute)((uint32_t)(t - trk), b, n);   /* key held, (2.0) a MUTE, the ramp back */
-        if ((duck_on >> (t - trk)) & 1u)
-            duck_apply((uint32_t)(t - trk), b, n);      /* (Skiff) duck.c: under its source's hits */
+        if (t->p[P_SLCR] == SL_OFF && !slp->gc && !slp->w && slp->pos + n < slp->len)
+            slp->pos += n;
+        else
+            AUDIO_FAR(slicer_track)(t, b, n);           /* slicer.c: before the level, pan and sends */
+        if (((pf.mute >> ti) & 1u) || t->p[P_MUTE] || pf.mg[ti] != 32768)   /* perform.c (RAM): a black */
+            perf_mute(ti, b, n);                        /* key held, (2.0) a MUTE, the ramp back */
+        if ((duck_on >> ti) & 1u)
+            duck_apply(ti, b, n);                       /* (Skiff) duck.c: under its source's hits */
         for (i = 0; i < n; i++) {
             int32_t x = lvl_mul(b[i], lvl), a = x < 0 ? -x : x;   /* ((2.5, #110) rounded, no bits lost) */
             int32_t xs = clamp(x, -xmax, xmax);         /* sends: mulq15 would overflow */
@@ -1405,6 +1486,7 @@ static void mix_part(track_t *t, uint32_t n SM_DECL)
         }
         t->peak = pk;
     }
+done:
     if (MOD(t).on)
         mod_end(t);                                     /* the stored values back */
 }
@@ -1504,12 +1586,13 @@ static void mix_block(int32_t *out, uint32_t n)
         throw_on(n);                                    /* (Skiff) the throws on for the block, its events too */
     events_block(n);
     duck_block(n);                                      /* (Skiff) the ducking's gains (duck.c) */
-    perf = AUDIO_FAR(perf_begin)(n);                    /* the FX hold layer at work (perform.c; its code in RAM) */
+    perf = perf_begin(n);                               /* the FX hold layer at work (perform.c; XIP) */
 #if FELUCCA_CPU2
     {
         uint32_t m = C1_ON() ? C1_SPLIT() & ((1u << NPART) - 1u) : 0u;
+        mod_c1_mask = (uint8_t)m;
         if (m && !C1_RUN(c1_parts, m | n << 8))
-            m = 0;
+            mod_c1_mask = m = 0;
         c1_blocks += m != 0;
         for (i = 0; i < NPART; i++)
             if (!(m >> i & 1u))
@@ -1518,6 +1601,7 @@ static void mix_block(int32_t *out, uint32_t n)
             const mixsum_t *sm = &mx[1];
             if (C1_WAIT())                              /* it stopped answering (held from now on): its tracks here */
                 AUDIO_FAR(c1_parts)(m | n << 8);
+            mod_c1_mask = 0;
             for (i = 0; i < n; i++) {
                 mix_l[i] += sm->l[i];
                 mix_r[i] += sm->r[i];
@@ -1532,7 +1616,7 @@ static void mix_block(int32_t *out, uint32_t n)
     }
 #else
     for (i = 0; i < NPART; i++)
-        mix_part(&trk[i], n);
+        AUDIO_FAR(mix_part)(&trk[i], n);
 #endif
     if (thr_on)
         throw_off();                                    /* (Skiff) .. and off: nothing else sees them */
